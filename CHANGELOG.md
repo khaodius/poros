@@ -3,6 +3,29 @@
 Installers for every version are attached to its
 [release](https://github.com/khaodius/poros/releases), with SHA-256 checksums.
 
+## 0.8.1 - 2026-12-07
+
+- **Transfers with many workers no longer fail files when a connection drops.** A server that
+  refused or dropped one transfer connection, as OpenSSH does past its limits on new connections,
+  put every later worker on the browsing connection for good, where OpenSSH allows 10 sessions,
+  and the workers past that failed each file they took, logged only as a lost connection. Each
+  worker now checks its connection before every file and opens it again when it has dropped, and
+  a file whose connection drops under it goes again on a new one, from where it stopped, without
+  using up a retry. Workers a server refuses wait their turn while the others carry on, transfers
+  ask for connections of their own again a minute after a refusal, and no more than four workers
+  log in to one server at once.
+- **The log says why a connection dropped**: what the server said, the network error, or how the
+  SFTP channel ended, each time a worker's connection drops and is opened again.
+- **A file no longer sits running for minutes after its connection died** while the server was
+  finishing it. Requests on a channel that has ended fail at once.
+- **Servers that answer a large read in full keep the session.** A server without
+  `limits@openssh.com` that answered the editor's or the preview's 256 KiB reads in full ended the
+  whole session.
+- **Zoom pictures in the preview.** The wheel, a pinch, the `+` and `-` keys or the buttons in the
+  corner zoom from 5% to 1600% at the pointer, dragging pans, and a click switches between fitting
+  the pane and actual size. A thumbnail of a folder or a selection opens its picture full size,
+  with previous and next, and Preview in a picture's right-click menu opens it in the preview.
+
 ## 0.8.0 - 2026-11-24
 
 - **Poros in German, Spanish, French, Japanese and Simplified Chinese.** Settings > Interface >
