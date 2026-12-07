@@ -245,6 +245,7 @@ export function hardCodedTexts(fileName: string, source: string): string[] {
 }
 
 describe("interface text", () => {
+  // Parses every source file, which takes 1 to 3 s on a CI runner and passed 10 s on a slow one.
   it("comes from the catalog, not from the components", () => {
     const paths = Object.keys(SOURCES);
     expect(paths).toContain("../components/FilePane.tsx");
@@ -253,7 +254,7 @@ describe("interface text", () => {
       hardCodedTexts(path.replace(/^\.\.\//, ""), SOURCES[path]),
     );
     expect(found).toEqual([]);
-  });
+  }, 30_000);
 
   it("finds text between tags and in the attributes people read", () => {
     const component = `
