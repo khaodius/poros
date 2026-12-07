@@ -1180,12 +1180,13 @@ async fn interrupted_transfers_continue_where_they_stopped() {
         );
         assert_continued(&log, moved, bytes.len());
         if interruption == Interruption::LostConnection {
-            for expected in ["Lost the connection to", "Reconnected to"] {
-                assert!(
-                    log.iter().any(|message| message.contains(expected)),
-                    "{case}: {log:#?}"
-                );
-            }
+            assert!(
+                log.iter().any(
+                    |message| message.contains(&format!("dropped during {name} ("))
+                        && message.ends_with("reconnected, and the file goes again")
+                ),
+                "{case}: {log:#?}"
+            );
         }
     }
     fixture.close().await;
@@ -1197,6 +1198,124 @@ fn log_messages(events: &Events) -> Vec<String> {
         .into_iter()
         .map(|record| record.message)
         .collect()
+}
+
+/// `count` small files of different sizes in `root`.
+fn write_many(root: &Path, count: usize, size: usize) {
+    std::fs::create_dir_all(root).unwrap();
+    for index in 0..count {
+        let contents = pattern(size + index * 13, index as u64 + 1);
+        std::fs::write(root.join(format!("file-{index:03}.bin")), contents).unwrap();
+    }
+}
+
+/// Downloads a server folder next to `source` and checks it holds the same files.
+async fn assert_same_on_server(fixture: &TransferFixture, source: &Path, remote: &str) {
+    let back = fixture.local.path().join("back");
+    let _ = std::fs::remove_dir_all(&back);
+    std::fs::create_dir_all(&back).unwrap();
+    let transfers = fixture.transfers(transfer_settings());
+    fixture.download(&transfers, &[remote], &back).await;
+    assert_all_done(&wait_until_settled(&transfers).await.0);
+    let name = source.file_name().unwrap();
+    assert!(read_tree(&back.join(name)) == read_tree(source));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workers_past_the_servers_session_limit_wait_their_turn() {
+    let Some(server) = server() else { return };
+    let fixture = TransferFixture::new(&server, "session-limit").await;
+    let source = fixture.local.path().join("many");
+    write_many(&source, 240, 4096);
+
+    // Every worker opens a channel on the browsing connection, past the 10 sessions OpenSSH
+    // allows on one connection by default. No retries: a file that ran into the limit would
+    // fail.
+    let events = Events::keeping_startup_log();
+    let transfers = TransferManager::new(
+        fixture.manager.clone(),
+        events.clone(),
+        TransferSettings {
+            workers: 16,
+            separate_connections: false,
+            ..transfer_settings()
+        },
+    );
+    fixture
+        .upload(&transfers, std::slice::from_ref(&source), &fixture.remote)
+        .await;
+    let (list, _) = wait_until_settled(&transfers).await;
+    drop(transfers);
+    let log = log_messages(&events);
+    assert_eq!(list.stats.counts.failed, 0, "{log:#?}");
+    assert_all_done(&list);
+    assert_same_on_server(
+        &fixture,
+        &source,
+        &remote_path_join(&fixture.remote, "many"),
+    )
+    .await;
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn files_go_again_when_their_connection_drops() {
+    let Some(server) = server() else { return };
+    let relay = Relay::start(server.port).await;
+    let server = relay.in_front_of(server);
+    let fixture = TransferFixture::new(&server, "dropped").await;
+    let browsing_connections = relay.connections();
+    let source = fixture.local.path().join("dropped");
+    write_many(&source, 160, 192 * 1024);
+
+    // Slow enough to cut the connections twice while files are on their way. No retries: a
+    // file whose connection dropped would fail unless it goes again on a new one.
+    let events = Events::keeping_startup_log();
+    let transfers = TransferManager::new(
+        fixture.manager.clone(),
+        events.clone(),
+        TransferSettings {
+            workers: 8,
+            upload_limit_kib: 6 * 1024,
+            ..transfer_settings()
+        },
+    );
+    fixture
+        .upload(&transfers, std::slice::from_ref(&source), &fixture.remote)
+        .await;
+    for moved in [1, 2] {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while relay.carried(Direction::Upload) < moved * 8 * MEBIBYTE as u64 {
+            assert!(Instant::now() < deadline, "the upload did not get going");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        relay.cut_after(browsing_connections);
+    }
+    let (list, _) = wait_until_settled(&transfers).await;
+    drop(transfers);
+    let log = log_messages(&events);
+    assert_eq!(list.stats.counts.failed, 0, "{log:#?}");
+    assert_all_done(&list);
+    let dropped: Vec<&String> = log
+        .iter()
+        .filter(|message| message.contains("dropped during"))
+        .collect();
+    assert!(!dropped.is_empty(), "{log:#?}");
+    for message in dropped {
+        // Why it dropped, as the connection reported it, not a bare "closed".
+        assert!(
+            message.ends_with("reconnected, and the file goes again")
+                && !message.contains("(The connection was closed)"),
+            "{message}"
+        );
+    }
+    assert_same_on_server(
+        &fixture,
+        &source,
+        &remote_path_join(&fixture.remote, "dropped"),
+    )
+    .await;
+    fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

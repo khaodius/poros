@@ -35,6 +35,11 @@ impl Activity {
         self.origin + Duration::from_millis(self.last_progress.load(Ordering::Relaxed))
     }
 
+    /// How long since the connection last moved any bytes.
+    pub fn quiet_for(&self) -> Duration {
+        self.last_progress().elapsed()
+    }
+
     /// How far the connection has moved, for `moved_since` to tell later whether it moved again.
     pub fn progress(&self) -> u64 {
         self.last_progress.load(Ordering::Relaxed)

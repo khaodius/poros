@@ -285,6 +285,16 @@ pub struct SshHandle {
     handle: Handle<ClientHandler>,
     /// Shared with the connection's handler, which reports how the connection ended.
     closing: Arc<AtomicBool>,
+    /// Why the connection ended, as the handler heard it, when it was not closed on purpose.
+    ended: Arc<Mutex<Option<String>>>,
+}
+
+impl SshHandle {
+    /// Why the connection ended, once it has and the reason is known: what the server said
+    /// when it closed it, or what broke it.
+    pub fn end_reason(&self) -> Option<String> {
+        self.ended.lock().unwrap().clone()
+    }
 }
 
 impl Deref for SshHandle {
@@ -337,6 +347,8 @@ pub struct ClientHandler {
     _tunnel: Option<SshHandle>,
     /// Set when the connection is closed on purpose, so its end is not reported as a loss.
     closing: Arc<AtomicBool>,
+    /// Why the connection ended, for whoever holds its handle.
+    ended: Arc<Mutex<Option<String>>>,
 }
 
 impl client::Handler for ClientHandler {
@@ -458,6 +470,7 @@ impl client::Handler for ClientHandler {
             return Ok(());
         }
         if let Some(text) = self.loss(&reason) {
+            *self.ended.lock().unwrap() = Some(text.clone());
             self.log(LogLevel::Warn, text.clone());
             self.events.session_closed(&self.session_id, text);
         }
@@ -683,6 +696,7 @@ impl Attempt<'_> {
         let rejection = Arc::new(Mutex::new(None));
         let accepted_fingerprint = Arc::new(Mutex::new(None));
         let closing = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(Mutex::new(None));
         let host = hop_profile.host.trim().to_string();
         let mut config = client_config(self.profile);
         config.preferred.key = Cow::Owned(self.known_hosts.preferred_algorithms(
@@ -702,6 +716,7 @@ impl Attempt<'_> {
             events: events.clone(),
             _tunnel: tunnel,
             closing: closing.clone(),
+            ended: ended.clone(),
         };
 
         let handshake = client::connect_stream(Arc::new(config), transport, handler);
@@ -722,7 +737,11 @@ impl Attempt<'_> {
                 }
                 return Err(connection_error(error, hop_profile));
             }
-            Ok(Ok(handle)) => SshHandle { handle, closing },
+            Ok(Ok(handle)) => SshHandle {
+                handle,
+                closing,
+                ended,
+            },
         };
 
         events.log(
@@ -872,6 +891,7 @@ mod tests {
             events: Events::default(),
             _tunnel: None,
             closing: Arc::default(),
+            ended: Arc::default(),
         };
         let key = russh::keys::parse_public_key_base64(SERVER_KEY).unwrap();
         let accepted = handler
@@ -1080,6 +1100,7 @@ mod tests {
             events: Events::default(),
             _tunnel: None,
             closing: closing.clone(),
+            ended: Arc::default(),
         }
     }
 

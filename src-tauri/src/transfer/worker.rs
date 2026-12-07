@@ -22,9 +22,9 @@ use super::queue::{
 };
 use super::streamed;
 use super::verify::{self, Checked, Copies};
-use super::{Login, SessionTarget, Shared};
+use super::{Login, OpenConnection, SessionTarget, Shared};
 use crate::cryptomator::VaultFs;
-use crate::error::{AppError, AppResult, ErrorKind};
+use crate::error::{AppError, AppResult, ErrorKind, CONNECTION_CLOSED};
 use crate::events::{Events, LogLevel};
 use crate::format::format_size;
 use crate::ftp::FtpFs;
@@ -54,6 +54,17 @@ const RESUME_CHECK_BYTES: u64 = 64 * 1024;
 const LOCAL_TIME_TOLERANCE: i64 = 2;
 /// Marks the key of a worker's compressed connection to a server.
 const COMPRESSED_KEY: &str = "#compressed";
+/// A transfer connection that has moved nothing for this long is asked something small before
+/// a file goes over it: one that a router or the server dropped without a word answers nothing.
+const PROBE_AFTER_QUIET: Duration = Duration::from_secs(10);
+/// How long that question may go unanswered.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The pause before a second try at opening again a connection that dropped under a file.
+const REOPEN_PAUSE: Duration = Duration::from_secs(1);
+/// How long a worker the server refused a connection waits before asking again, doubling up to
+/// `MAX_REFUSED_WAIT` while the server keeps refusing it.
+const FIRST_REFUSED_WAIT: Duration = Duration::from_secs(2);
+const MAX_REFUSED_WAIT: Duration = Duration::from_secs(30);
 
 pub(super) struct WorkerConnection {
     pub files: Arc<dyn RemoteFileSystem>,
@@ -70,6 +81,8 @@ pub(super) struct WorkerConnection {
     vault: Option<Arc<VaultFs>>,
     /// The shell on `handle` that checksum commands run through.
     hash_shell: ShellSlot,
+    /// Counts it among the server's open transfer connections.
+    _counted: Option<OpenConnection>,
 }
 
 impl WorkerConnection {
@@ -83,6 +96,7 @@ impl WorkerConnection {
             vault_server: None,
             vault: None,
             hash_shell: ShellSlot::default(),
+            _counted: None,
         }
     }
 
@@ -95,7 +109,46 @@ impl WorkerConnection {
             vault_server: None,
             vault: None,
             hash_shell: ShellSlot::default(),
+            _counted: None,
         }
+    }
+
+    /// Why the connection carries no more files, once it is known to have ended: what the
+    /// server or the network did to its SSH connection, or else what ended its SFTP channel.
+    fn end_reason(&self) -> Option<String> {
+        if let Some(handle) = &self.handle {
+            if let Some(reason) = handle.end_reason() {
+                return Some(reason);
+            }
+            if handle.is_closed() {
+                return Some("the SSH connection was closed".into());
+            }
+        }
+        self.sftp.as_ref().and_then(|fs| fs.end_reason())
+    }
+
+    /// Why the next file should not go over this connection: it has ended, or it has been quiet
+    /// for a while and did not answer when asked something small.
+    async fn unusable(&self) -> Option<String> {
+        if let Some(reason) = self.end_reason() {
+            return Some(reason);
+        }
+        let fs = self.sftp.as_ref()?;
+        if fs.quiet_for() < PROBE_AFTER_QUIET {
+            return None;
+        }
+        let unanswered = fs.probe(PROBE_TIMEOUT).await.err()?;
+        if !unanswered.is_connection_lost() {
+            // An answer, even a refusal, says the connection works.
+            return None;
+        }
+        Some(self.end_reason().unwrap_or_else(|| {
+            format!(
+                "it had been quiet for {} s and did not answer ({})",
+                fs.quiet_for().as_secs(),
+                unanswered.message
+            )
+        }))
     }
 
     /// The same connection showing the unlocked vault instead of the server's own files. The
@@ -117,6 +170,7 @@ impl WorkerConnection {
             vault: Some(through),
             handle: self.handle,
             hash_shell: self.hash_shell,
+            _counted: self._counted,
         }
     }
 
@@ -153,11 +207,31 @@ pub(super) struct Connections {
     worker_index: usize,
     open: HashMap<String, WorkerConnection>,
     last_used: Instant,
+    /// Connections in a row a server refused this worker while it carried others.
+    refusals: u32,
+    /// After a refusal, the worker takes no job before this.
+    parked_until: Option<Instant>,
 }
 
 impl Connections {
-    /// This worker's connection to a session's server. `key` tells apart a second connection
-    /// to the same server, for copies within it.
+    fn new(worker_index: usize) -> Self {
+        Self {
+            worker_index,
+            open: HashMap::new(),
+            last_used: Instant::now(),
+            refusals: 0,
+            parked_until: None,
+        }
+    }
+
+    /// The number this worker's connections have in the log.
+    fn number(&self) -> usize {
+        self.worker_index + 1
+    }
+
+    /// This worker's connection to a session's server, checked before it is used again and
+    /// opened again when it has dropped. `key` tells apart a second connection to the same
+    /// server, for copies within it.
     pub async fn get(
         &mut self,
         shared: &Shared,
@@ -165,24 +239,92 @@ impl Connections {
         key: &str,
     ) -> AppResult<&WorkerConnection> {
         self.last_used = Instant::now();
-        let closed = self.open.get(key).is_some_and(|connection| {
-            let handle_closed = connection
-                .handle
-                .as_ref()
-                .is_some_and(|handle| handle.is_closed());
-            handle_closed || connection.shows_locked_vault()
-        });
-        if closed {
-            self.drop_connection(key).await;
+        if let Some(connection) = self.open.get(key) {
+            let lost = if connection.shows_locked_vault() {
+                Some(None)
+            } else {
+                connection.unusable().await.map(Some)
+            };
+            if let Some(reason) = lost {
+                self.drop_connection(key).await;
+                if let Some(reason) = reason {
+                    shared.events.log(
+                        LogLevel::Warn,
+                        Some(session_id),
+                        format!(
+                            "Transfer connection {} to {} had dropped ({reason}); reconnecting before the next file",
+                            self.number(),
+                            label_of(shared, session_id)
+                        ),
+                    );
+                }
+            }
         }
         if !self.open.contains_key(key) {
             let target = shared.target(session_id)?;
             target.adopt_live_session(&shared.sessions).await;
             let compress = key.ends_with(COMPRESSED_KEY);
-            let connection = open_connection(shared, &target, self.worker_index, compress).await?;
+            let mut connection =
+                open_connection(shared, &target, self.worker_index, compress).await?;
+            connection._counted = Some(target.count_connection());
             self.open.insert(key.to_string(), connection);
         }
         Ok(&self.open[key])
+    }
+
+    /// Opens, or checks, every connection a job needs before it starts. On failure, the session
+    /// whose connection could not be opened, with why.
+    async fn prepare(
+        &mut self,
+        shared: &Shared,
+        keys: &[(String, String)],
+    ) -> Result<(), (String, AppError)> {
+        for (session_id, key) in keys {
+            if let Err(error) = self.get(shared, session_id, key).await {
+                return Err((session_id.clone(), error));
+            }
+        }
+        self.refusals = 0;
+        Ok(())
+    }
+
+    /// What becomes of a job whose connection could not be opened. While the server carries
+    /// other transfer connections it is refusing more, not out of reach: the job goes back in
+    /// line for a worker that has a connection, and this worker waits before asking again.
+    /// Otherwise the job fails like any other, or waits for the server to come back.
+    fn refused(&mut self, shared: &Shared, session_id: &str, error: AppError) -> RunOutcome {
+        let Ok(target) = shared.target(session_id) else {
+            return RunOutcome::Failed(error);
+        };
+        let carrying = target.open_connections();
+        if !error.is_connection_lost() || carrying == 0 {
+            return RunOutcome::Failed(error);
+        }
+        let wait = FIRST_REFUSED_WAIT
+            .saturating_mul(1 << self.refusals.min(5))
+            .min(MAX_REFUSED_WAIT);
+        self.refusals += 1;
+        self.parked_until = Some(Instant::now() + wait);
+        if target.log_refusal() {
+            shared.events.log(
+                LogLevel::Warn,
+                Some(session_id),
+                format!(
+                    "{} did not accept transfer connection {} ({}); its files go over the {carrying} transfer {} it accepted, and the workers it refused ask again later",
+                    target.label,
+                    self.number(),
+                    error.message,
+                    if carrying == 1 { "connection" } else { "connections" },
+                ),
+            );
+        }
+        RunOutcome::Stopped
+    }
+
+    /// Why the first of these connections that is known to have ended did.
+    fn end_reason(&self, keys: &[(String, String)]) -> Option<String> {
+        keys.iter()
+            .find_map(|(_, key)| self.open.get(key).and_then(WorkerConnection::end_reason))
     }
 
     fn existing(&self, key: &str) -> Option<&RemoteFs> {
@@ -255,13 +397,24 @@ async fn open_server_connection(
         };
     }
     let browsing = shared.sessions.get(&login.browsing_session).await.ok();
-    let separate =
-        shared.settings().separate_connections && !target.channels_only.load(Ordering::Relaxed);
+    let separate = shared.settings().separate_connections && target.takes_separate_connections();
     // Without a browsing connection to share, a connection of its own is the only way.
     if separate || browsing.is_none() {
         let refusal =
             match connect_directly(shared, target, login, worker_index + 1, compress).await {
-                Ok(connection) => return Ok(connection),
+                Ok(connection) => {
+                    if separate && target.accepted_separate_connection() {
+                        shared.events.log(
+                            LogLevel::Info,
+                            Some(&target.session_id),
+                            format!(
+                                "{} accepts transfer connections of their own again",
+                                target.label
+                            ),
+                        );
+                    }
+                    return Ok(connection);
+                }
                 Err(error) if error.kind == ErrorKind::HostKeyChanged => return Err(error),
                 Err(error) if target.is_restored() && needs_login(&error) => {
                     return Err(connect_first(target))
@@ -272,14 +425,22 @@ async fn open_server_connection(
         if browsing.is_none() {
             return Err(refusal);
         }
-        if separate && !target.channels_only.swap(true, Ordering::Relaxed) {
+        if separate && target.refused_separate_connection() {
             shared.events.log(
                 LogLevel::Warn,
                 Some(&target.session_id),
-                format!(
-                    "The server did not accept another connection ({}); transfers share the browsing connection",
-                    refusal.message
-                ),
+                if protocol.is_ftp() {
+                    format!(
+                        "The server did not accept another connection ({}); transfers share the browsing connection",
+                        refusal.message
+                    )
+                } else {
+                    format!(
+                        "The server did not accept another connection ({}); transfers share the browsing connection for now, and ask for their own again in {} s",
+                        refusal.message,
+                        super::SEPARATE_RETRY_AFTER.as_secs()
+                    )
+                },
             );
         }
     }
@@ -315,6 +476,7 @@ async fn connect_directly(
     };
     // Workers log one line each, not every handshake step.
     let quiet = Events::default();
+    let _handshake = target.handshakes.acquire().await.ok();
     let connection = if login.profile.protocol.is_ftp() {
         let (files, _) = FtpFs::connect(
             &connection_id,
@@ -376,11 +538,7 @@ fn needs_login(error: &AppError) -> bool {
 }
 
 pub(super) async fn run(shared: Arc<Shared>, index: usize) {
-    let mut connections = Connections {
-        worker_index: index,
-        open: HashMap::new(),
-        last_used: Instant::now(),
-    };
+    let mut connections = Connections::new(index);
     loop {
         {
             let mut live = shared.live_workers.lock().unwrap();
@@ -389,6 +547,14 @@ pub(super) async fn run(shared: Arc<Shared>, index: usize) {
                 live.remove(&index);
                 break;
             }
+        }
+        if let Some(until) = connections.parked_until {
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                tokio::time::sleep(left.min(IDLE_POLL)).await;
+                continue;
+            }
+            connections.parked_until = None;
         }
         let notified = shared.work.notified();
         tokio::pin!(notified);
@@ -584,23 +750,32 @@ async fn execute(shared: &Shared, connections: &mut Connections, claim: Claim) {
     };
 
     let streamed = streamed::applies(shared, &spec);
-    let result = if streamed {
-        streamed::run(&job, connections, role, resolution, resume).await
-    } else {
-        run_sftp(&job, connections, role, resolution, resume).await
+    let keys = job_connections(&spec, streamed);
+    // A job that goes back in line because of its connection says so in a log line of its own.
+    let mut back_in_line = false;
+    let outcome = match connections.prepare(shared, &keys).await {
+        Err((session_id, error)) => {
+            let outcome = connections.refused(shared, &session_id, error);
+            back_in_line = matches!(outcome, RunOutcome::Stopped);
+            outcome
+        }
+        Ok(()) => {
+            let result = if streamed {
+                streamed::run(&job, connections, role, resolution, resume).await
+            } else {
+                run_sftp(&job, connections, role, resolution, resume).await
+            };
+            let outcome = result.unwrap_or_else(|error| {
+                if error.kind == ErrorKind::Cancelled {
+                    RunOutcome::Stopped
+                } else {
+                    RunOutcome::Failed(error)
+                }
+            });
+            recover(&job, connections, &keys, outcome).await
+        }
     };
-    let outcome = result.unwrap_or_else(|error| {
-        if error.kind == ErrorKind::Cancelled {
-            RunOutcome::Stopped
-        } else {
-            RunOutcome::Failed(error)
-        }
-    });
-    if let RunOutcome::Failed(error) = &outcome {
-        if error.is_connection_lost() {
-            drop_job_connections(connections, &spec).await;
-        }
-    }
+    back_in_line |= matches!(outcome, RunOutcome::Interrupted(_));
 
     let release = shared.queue.lock().unwrap().release(id, &outcome);
     let outcome = match release {
@@ -618,10 +793,10 @@ async fn execute(shared: &Shared, connections: &mut Connections, claim: Claim) {
                 Ok(()) => RunOutcome::Completed,
                 Err(error) if error.kind == ErrorKind::Cancelled => RunOutcome::Stopped,
                 Err(error) => {
-                    if error.is_connection_lost() {
-                        drop_job_connections(connections, &spec).await;
-                    }
-                    RunOutcome::Failed(error)
+                    let outcome =
+                        recover(&job, connections, &keys, RunOutcome::Failed(error)).await;
+                    back_in_line |= matches!(outcome, RunOutcome::Interrupted(_));
+                    outcome
                 }
             }
         }
@@ -648,7 +823,9 @@ async fn execute(shared: &Shared, connections: &mut Connections, claim: Claim) {
     };
     let error = settled.as_ref().and_then(|(_, error, _, _)| error.clone());
     if let Some((state, error, spec, false)) = settled {
-        log_result(shared, &settings, state, error, &spec);
+        if !(back_in_line && state == JobState::Queued) {
+            log_result(shared, &settings, state, error, &spec);
+        }
     }
     if let Some(change) = change {
         log_server_change(shared, &spec.session_id, change, error.as_deref());
@@ -657,11 +834,120 @@ async fn execute(shared: &Shared, connections: &mut Connections, claim: Claim) {
     shared.work.notify_waiters();
 }
 
-async fn drop_job_connections(connections: &mut Connections, spec: &JobSpec) {
-    connections.drop_connection(&connection_key(spec)).await;
-    if let Some(source_key) = streamed::source_key(spec) {
-        connections.drop_connection(&source_key).await;
+/// The connections a job's bytes move over, each as the session it reaches and its key.
+fn job_connections(spec: &JobSpec, streamed: bool) -> Vec<(String, String)> {
+    let key = if streamed {
+        spec.session_id.clone()
+    } else {
+        connection_key(spec)
+    };
+    let mut keys = vec![(spec.session_id.clone(), key)];
+    if let (Some(source_id), Some(source_key)) =
+        (&spec.source_session_id, streamed::source_key(spec))
+    {
+        keys.push((source_id.clone(), source_key));
     }
+    keys
+}
+
+async fn drop_job_connections(connections: &mut Connections, keys: &[(String, String)]) {
+    for (_, key) in keys {
+        connections.drop_connection(key).await;
+    }
+}
+
+/// After a job failed because a connection dropped under it: opens the connection again right
+/// away, so the job goes back in line without using up a retry, and says why it dropped. When
+/// the server cannot be reached again, the job fails, or waits for the server, as before.
+async fn recover(
+    job: &JobRef<'_>,
+    connections: &mut Connections,
+    keys: &[(String, String)],
+    outcome: RunOutcome,
+) -> RunOutcome {
+    let RunOutcome::Failed(error) = outcome else {
+        return outcome;
+    };
+    if !error.is_connection_lost() {
+        return RunOutcome::Failed(error);
+    }
+    let shared = job.shared;
+    let reason = connections.end_reason(keys);
+    let error = explained(error, reason.as_deref());
+    drop_job_connections(connections, keys).await;
+    // HTTP services have no connection of a worker's own to open again.
+    let reopens = keys.iter().all(|(session_id, _)| {
+        shared
+            .target(session_id)
+            .is_ok_and(|target| !target.protocol().is_http())
+    });
+    if !reopens {
+        return RunOutcome::Failed(error);
+    }
+    let mut reopened = connections.prepare(shared, keys).await;
+    if reopened.is_err() {
+        tokio::time::sleep(REOPEN_PAUSE).await;
+        reopened = connections.prepare(shared, keys).await;
+    }
+    let refusal = match reopened {
+        Ok(()) => None,
+        Err((session_id, refusal)) => Some((session_id, refusal)),
+    };
+    if let Some((session_id, refusal)) = refusal {
+        // Out of reach: the queue waits for the server, or the job fails.
+        if !matches!(
+            connections.refused(shared, &session_id, refusal),
+            RunOutcome::Stopped
+        ) {
+            return RunOutcome::Failed(error);
+        }
+    }
+    let session_id = &job.spec.session_id;
+    shared.events.log(
+        LogLevel::Warn,
+        Some(session_id),
+        format!(
+            "Transfer connection {} to {} dropped during {} ({}); {}",
+            connections.number(),
+            label_of(shared, session_id),
+            job.spec.name,
+            reason.as_deref().unwrap_or(&error.message),
+            if connections.parked_until.is_some() {
+                "the file goes back in line for another connection"
+            } else {
+                "reconnected, and the file goes again"
+            }
+        ),
+    );
+    RunOutcome::Interrupted(error)
+}
+
+/// The error a dropped connection left, with why it dropped when that is known.
+fn explained(mut error: AppError, reason: Option<&str>) -> AppError {
+    let Some(reason) = reason else {
+        return error;
+    };
+    if error.message.contains(reason) {
+        return error;
+    }
+    error.message = if error.message == CONNECTION_CLOSED {
+        let mut letters = reason.chars();
+        letters
+            .next()
+            .map(|first| first.to_uppercase().chain(letters).collect())
+            .unwrap_or_default()
+    } else {
+        format!("{} ({reason})", error.message)
+    };
+    error
+}
+
+/// The name a session's server goes by in the log.
+fn label_of(shared: &Shared, session_id: &str) -> String {
+    shared
+        .target(session_id)
+        .map(|target| target.label.clone())
+        .unwrap_or_else(|_| "the server".into())
 }
 
 /// The pipelined path for SFTP uploads and downloads.
@@ -722,10 +1008,7 @@ fn sftp_context<'a>(
 }
 
 fn log_server_change(shared: &Shared, session_id: &str, change: ServerChange, error: Option<&str>) {
-    let label = shared
-        .target(session_id)
-        .map(|target| target.label.clone())
-        .unwrap_or_else(|_| "the server".into());
+    let label = label_of(shared, session_id);
     let reason = error
         .and_then(|error| error.strip_suffix(" (reconnecting)"))
         .unwrap_or("connection lost");

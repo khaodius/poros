@@ -32,7 +32,7 @@ mod ops;
 mod stall;
 
 pub use ops::EntryStat;
-use stall::{StallGuardedSession, TrackedStream};
+use stall::{ChannelEnd, StallGuardedSession, TrackedStream};
 
 const PARALLEL_REQUESTS: usize = 16;
 
@@ -60,6 +60,10 @@ const STREAM_REQUESTS: usize = 32;
 const STREAM_CHUNK: u32 = 32 * 1024;
 /// Renames over an existing file in one step, unlike a plain SFTP v3 rename.
 const POSIX_RENAME: &str = "posix-rename@openssh.com";
+/// The largest reply accepted. The library's default, 256 KiB, is the most data a read may ask
+/// for, so a server without `limits@openssh.com` that answers a 256 KiB read in full sends a
+/// reply a few bytes longer, and the library then ends the whole session.
+const MAX_REPLY_BYTES: u32 = 1024 * 1024;
 
 pub struct RemoteFs {
     raw: StallGuardedSession,
@@ -102,12 +106,14 @@ impl RemoteFs {
     {
         let config = Config {
             request_timeout_secs: NO_LIBRARY_DEADLINE_SECS,
+            max_packet_len: MAX_REPLY_BYTES,
             ..Default::default()
         };
         let activity = Activity::new(STALL_TIMEOUT);
-        let stream = TrackedStream::new(stream, activity.clone());
+        let ended = ChannelEnd::default();
+        let stream = TrackedStream::new(stream, activity.clone(), ended.clone());
         let session = RawSftpSession::new_with_config(stream, config);
-        let mut raw = StallGuardedSession::new(session, activity);
+        let mut raw = StallGuardedSession::new(session, activity, ended);
         let version = raw.init().await?;
         let mut limits = Limits::default();
         let offers = |name: &str| version.extensions.contains_key(name);
@@ -155,6 +161,26 @@ impl RemoteFs {
 
     pub fn close(&self) {
         let _ = self.raw.close_session();
+    }
+
+    /// Why the channel stopped carrying requests, once it has: the server or the connection
+    /// under it closed it, or a reply broke the protocol.
+    pub fn end_reason(&self) -> Option<String> {
+        self.raw.end_reason()
+    }
+
+    /// How long since the channel last moved any bytes.
+    pub fn quiet_for(&self) -> Duration {
+        self.raw.quiet_for()
+    }
+
+    /// Asks the server for something small, to tell a channel that still answers from one
+    /// whose connection went quiet without closing. Fails once nothing has moved for `limit`.
+    pub async fn probe(&self, limit: Duration) -> AppResult<()> {
+        self.raw
+            .patiently(limit, |session| session.realpath("."))
+            .await??;
+        Ok(())
     }
 
     pub async fn canonicalize(&self, path: &str) -> AppResult<String> {
@@ -1021,6 +1047,40 @@ mod tests {
         let (client, server) = tokio::io::duplex(1024 * 1024);
         tokio::spawn(slow_server(server, delay, reads_answered, flush));
         RemoteFs::over(client).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_answered_in_full_at_256_kib_keeps_the_session() {
+        // This server sends what was asked for, with no `limits@openssh.com` to say less.
+        let fs = connect(Duration::ZERO, usize::MAX, Duration::ZERO).await;
+        let read = fs.read_chunk("file", 0, 256 * 1024).await.unwrap();
+        assert!(matches!(read, ReadChunk::Data(data) if data.len() == 256 * 1024));
+        assert_eq!(fs.end_reason(), None);
+        fs.probe(Duration::from_secs(10)).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_channel_the_server_closed_says_so_and_fails_its_probe() {
+        let (client, server) = tokio::io::duplex(1024 * 1024);
+        let serving = tokio::spawn(slow_server(
+            server,
+            Duration::ZERO,
+            usize::MAX,
+            Duration::ZERO,
+        ));
+        let fs = RemoteFs::over(client).await.unwrap();
+        fs.probe(Duration::from_secs(10)).await.unwrap();
+        assert_eq!(fs.end_reason(), None);
+        assert_eq!(fs.quiet_for(), Duration::ZERO);
+
+        serving.abort();
+        let _ = serving.await;
+        let error = fs.probe(Duration::from_secs(10)).await.unwrap_err();
+        assert!(error.is_connection_lost(), "{error:?}");
+        assert_eq!(
+            fs.end_reason().as_deref(),
+            Some("the SFTP channel was closed")
+        );
     }
 
     #[tokio::test(start_paused = true)]
