@@ -529,7 +529,7 @@ impl<'a> SftpDeletion<'a> {
         let mut channels: Vec<Channel<'a>> = opened
             .into_iter()
             .filter_map(Result::ok)
-            .map(Channel::Own)
+            .map(|fs| Channel::Own(Box::new(fs)))
             .collect();
         if channels.is_empty() {
             channels.push(Channel::Shared(session.sftp()?));

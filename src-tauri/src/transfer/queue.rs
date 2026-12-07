@@ -25,6 +25,10 @@ pub type JobId = u64;
 const RANK_MIDDLE: u32 = 0x8000_0000;
 /// The longest wait between attempts to reach a server that dropped.
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+/// How many times a file goes again, without using up a retry, after its connection dropped
+/// under it and the worker reconnected. Past that, a file that keeps breaking its connection
+/// uses up its retries like any other failure.
+const MAX_RECONNECTED_RUNS: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +159,8 @@ pub enum StopReason {
     Remove,
     Requeue,
     Failed(AppError),
+    /// A worker's connection dropped under the job and was opened again.
+    Interrupted(AppError),
 }
 
 /// How one worker's part of a job ended.
@@ -165,6 +171,9 @@ pub enum RunOutcome {
     Conflict(ConflictInfo),
     Expanded(Vec<JobSpec>),
     Failed(AppError),
+    /// The connection dropped under the job, and the worker opened it again: the job goes back
+    /// in line without using up a retry.
+    Interrupted(AppError),
     Stopped,
 }
 
@@ -388,6 +397,8 @@ pub struct Job {
     pub stale_partial: Option<String>,
     /// Waiting for its server to come back after the connection dropped.
     pub reconnecting: bool,
+    /// Times it went back in line because its connection dropped and was opened again.
+    pub interruptions: u32,
     /// When its server went out of reach, for a job that failed because the server stayed away.
     /// The job goes back in line once the server can be reached again.
     pub unreachable_since: Option<Instant>,
@@ -753,6 +764,7 @@ impl Queue {
                 resume: None,
                 stale_partial: None,
                 reconnecting: false,
+                interruptions: 0,
                 unreachable_since: None,
                 transferred: 0,
                 speed: 0,
@@ -941,9 +953,14 @@ impl Queue {
         let Some(job) = self.jobs.get_mut(&id) else {
             return Release::Others;
         };
-        if let RunOutcome::Failed(error) = outcome {
+        let stop = match outcome {
+            RunOutcome::Failed(error) => Some(StopReason::Failed(error.clone())),
+            RunOutcome::Interrupted(error) => Some(StopReason::Interrupted(error.clone())),
+            _ => None,
+        };
+        if let Some(stop) = stop {
             if job.stop.is_none() {
-                job.stop = Some(StopReason::Failed(error.clone()));
+                job.stop = Some(stop);
             }
             if let Some(run) = &job.run {
                 run.cancel.cancel();
@@ -1079,6 +1096,17 @@ impl Queue {
                 job.state = JobState::Conflict;
                 job.conflict = Some(info);
                 return self.server_answered(&session_id);
+            }
+            (Some(StopReason::Interrupted(error)), _) | (None, RunOutcome::Interrupted(error)) => {
+                if job.interruptions < MAX_RECONNECTED_RUNS {
+                    job.interruptions += 1;
+                    job.state = JobState::Queued;
+                    job.error = Some(format!("{} (reconnected)", error.message));
+                    self.pending.insert(job.rank.clone(), id);
+                    // The worker got through to the server again.
+                    return self.server_answered(&session_id);
+                }
+                error
             }
             (Some(StopReason::Failed(error)), _) | (None, RunOutcome::Failed(error)) => error,
         };
@@ -1401,6 +1429,7 @@ impl Queue {
                 JobState::Paused => {}
                 JobState::Failed | JobState::Skipped => {
                     job.attempts = 0;
+                    job.interruptions = 0;
                     job.error = None;
                 }
                 _ => continue,
@@ -2461,6 +2490,74 @@ mod tests {
         assert_eq!(queue.retry_unreachable("session"), 1);
         assert_eq!(queue.job(first).unwrap().state, JobState::Queued);
         assert_eq!(queue.job(second).unwrap().state, JobState::Failed);
+    }
+
+    #[test]
+    fn a_file_whose_connection_was_reopened_goes_again_without_using_a_retry() {
+        let mut queue = Queue::new();
+        let id = queue.add(file("a", 1));
+        queue.add(file("b", 1));
+        let reopened = || {
+            RunOutcome::Interrupted(AppError::new(
+                ErrorKind::Disconnected,
+                "Connection lost: early eof",
+            ))
+        };
+        for run in 1..=MAX_RECONNECTED_RUNS {
+            let claim = queue.claim(Instant::now()).unwrap();
+            // It keeps its place in line, ahead of the files after it.
+            assert_eq!(claim.id, id);
+            finish(&mut queue, id, reopened());
+            let job = queue.job(id).unwrap();
+            assert_eq!(job.state, JobState::Queued);
+            assert_eq!(job.attempts, 0);
+            assert_eq!(job.interruptions, run);
+            assert!(!job.reconnecting);
+            assert_eq!(
+                job.error.as_deref(),
+                Some("Connection lost: early eof (reconnected)")
+            );
+        }
+
+        // A file that keeps breaking its connection uses up its retries after that.
+        queue.claim(Instant::now()).unwrap();
+        finish(&mut queue, id, reopened());
+        let job = queue.job(id).unwrap();
+        assert_eq!(job.attempts, 1);
+        assert!(job.reconnecting);
+
+        // Starting it again by hand gives it its free runs back.
+        queue.jobs.get_mut(&id).unwrap().state = JobState::Failed;
+        queue.resume(&[id]);
+        assert_eq!(queue.job(id).unwrap().interruptions, 0);
+    }
+
+    #[test]
+    fn a_helper_whose_connection_was_reopened_stops_the_file_and_it_goes_again() {
+        let mut queue = Queue::new();
+        let id = queue.add(file("large", 30));
+        let primary = queue.claim(Instant::now()).unwrap();
+        primary.run.start_pieces(Pieces::new(0, 30, 10));
+        queue.open_segments(id, 2);
+        primary.run.claim_piece();
+        let helper = queue.claim(Instant::now()).unwrap();
+        assert_eq!(helper.role, Role::Helper);
+
+        let lost = AppError::new(ErrorKind::Disconnected, "gone");
+        assert!(matches!(
+            queue.release(id, &RunOutcome::Interrupted(lost)),
+            Release::Others
+        ));
+        assert!(primary.run.cancel.is_cancelled());
+        assert!(matches!(
+            queue.release(id, &RunOutcome::Stopped),
+            Release::Settle
+        ));
+        queue.settle(id, RunOutcome::Stopped, &settings(), Instant::now());
+        let job = queue.job(id).unwrap();
+        assert_eq!(job.state, JobState::Queued);
+        assert_eq!(job.attempts, 0);
+        assert_eq!(job.interruptions, 1);
     }
 
     #[test]

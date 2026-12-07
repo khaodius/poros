@@ -5,6 +5,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use russh_sftp::protocol::{
     Attrs, Data, FileAttributes, Handle, Name, OpenFlags, Packet, Status, Version,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::stall::Activity;
@@ -32,20 +34,24 @@ macro_rules! unless_stalled {
     };
 }
 
-/// A `RawSftpSession` whose requests fail only once the connection stalls.
+/// A `RawSftpSession` whose requests fail only once the connection stalls, or its channel ends.
 pub struct StallGuardedSession {
     session: RawSftpSession,
     activity: Activity,
+    /// A request sent just as the channel ended is never answered, nor dropped by the library,
+    /// so it fails when the end is seen.
+    ended: ChannelEnd,
     /// How far the connection had moved when a request last timed out; `u64::MAX` before one
     /// did. A plain number keeps every connection small.
     stalled_at: AtomicU64,
 }
 
 impl StallGuardedSession {
-    pub fn new(session: RawSftpSession, activity: Activity) -> Self {
+    pub fn new(session: RawSftpSession, activity: Activity, ended: ChannelEnd) -> Self {
         Self {
             session,
             activity,
+            ended,
             stalled_at: AtomicU64::new(u64::MAX),
         }
     }
@@ -55,7 +61,18 @@ impl StallGuardedSession {
     }
 
     pub fn close_session(&self) -> Result<(), SftpError> {
+        self.ended.record("closed by Poros");
         self.session.close_session()
+    }
+
+    /// Why the channel stopped carrying requests, once it has.
+    pub fn end_reason(&self) -> Option<String> {
+        self.ended.reason()
+    }
+
+    /// How long since the channel last moved any bytes.
+    pub fn quiet_for(&self) -> Duration {
+        self.activity.quiet_for()
     }
 
     async fn unless_stalled<T>(
@@ -66,6 +83,7 @@ impl StallGuardedSession {
         tokio::select! {
             biased;
             result = request => result,
+            () = self.ended.ended() => Err(channel_closed()),
             () = self.activity.stalled(started) => {
                 self.note_stall();
                 Err(SftpError::Timeout)
@@ -97,6 +115,7 @@ impl StallGuardedSession {
         tokio::select! {
             biased;
             replies = requests(&self.session) => Ok(replies),
+            () = self.ended.ended() => Err(channel_closed()),
             () = self.activity.stalled_for(started, limit) => {
                 self.note_stall();
                 Err(SftpError::Timeout)
@@ -127,15 +146,71 @@ impl StallGuardedSession {
     }
 }
 
-/// The SFTP channel, recording each time bytes go through it.
+/// What the library reports for a request whose channel has gone.
+fn channel_closed() -> SftpError {
+    SftpError::UnexpectedBehavior("session closed".into())
+}
+
+/// Why an SFTP channel stopped carrying requests, once it has. Clones share the record, and
+/// the first reason given is the one kept.
+#[derive(Clone, Default)]
+pub struct ChannelEnd(Arc<EndRecord>);
+
+#[derive(Default)]
+struct EndRecord {
+    reason: Mutex<Option<String>>,
+    seen: Notify,
+}
+
+impl ChannelEnd {
+    pub fn reason(&self) -> Option<String> {
+        self.0.reason.lock().unwrap().clone()
+    }
+
+    pub fn record(&self, reason: impl Into<String>) {
+        let mut kept = self.0.reason.lock().unwrap();
+        if kept.is_none() {
+            *kept = Some(reason.into());
+            drop(kept);
+            self.0.seen.notify_waiters();
+        }
+    }
+
+    /// Completes once the channel has ended.
+    pub async fn ended(&self) {
+        loop {
+            let seen = self.0.seen.notified();
+            if self.0.reason.lock().unwrap().is_some() {
+                return;
+            }
+            seen.await;
+        }
+    }
+}
+
+/// The SFTP channel, recording each time bytes go through it, and how it ended.
 pub struct TrackedStream<S> {
     inner: S,
     activity: Activity,
+    ended: ChannelEnd,
 }
 
 impl<S> TrackedStream<S> {
-    pub fn new(inner: S, activity: Activity) -> Self {
-        Self { inner, activity }
+    pub fn new(inner: S, activity: Activity, ended: ChannelEnd) -> Self {
+        Self {
+            inner,
+            activity,
+            ended,
+        }
+    }
+}
+
+impl<S> Drop for TrackedStream<S> {
+    fn drop(&mut self) {
+        // Let go of with no end seen: the session stopped reading, which it does when a reply
+        // breaks the protocol.
+        self.ended
+            .record("the SFTP session stopped after a reply it could not read");
     }
 }
 
@@ -147,9 +222,15 @@ impl<S: AsyncRead + Unpin> AsyncRead for TrackedStream<S> {
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let before = buffer.filled().len();
+        let room = buffer.remaining() > 0;
         let polled = Pin::new(&mut this.inner).poll_read(context, buffer);
-        if buffer.filled().len() > before {
-            this.activity.mark_progress();
+        match &polled {
+            Poll::Ready(Ok(())) if buffer.filled().len() > before => this.activity.mark_progress(),
+            Poll::Ready(Ok(())) if room => this.ended.record("the SFTP channel was closed"),
+            Poll::Ready(Err(error)) => this
+                .ended
+                .record(format!("the SFTP channel failed: {error}")),
+            _ => {}
         }
         polled
     }
@@ -163,8 +244,12 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for TrackedStream<S> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let polled = Pin::new(&mut this.inner).poll_write(context, data);
-        if matches!(polled, Poll::Ready(Ok(written)) if written > 0) {
-            this.activity.mark_progress();
+        match &polled {
+            Poll::Ready(Ok(written)) if *written > 0 => this.activity.mark_progress(),
+            Poll::Ready(Err(error)) => this
+                .ended
+                .record(format!("the SFTP channel failed: {error}")),
+            _ => {}
         }
         polled
     }

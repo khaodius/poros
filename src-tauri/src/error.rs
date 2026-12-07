@@ -71,6 +71,10 @@ pub struct AppError {
 
 pub type AppResult<T> = Result<T, AppError>;
 
+/// What a request reports when the channel it went over ended under it, with nothing more
+/// known about why.
+pub const CONNECTION_CLOSED: &str = "The connection was closed";
+
 impl AppError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
@@ -196,6 +200,14 @@ impl From<russh::Error> for AppError {
             | russh::Error::RecvError
             | russh::Error::KeepaliveTimeout => ErrorKind::Disconnected,
             russh::Error::IO(_) => ErrorKind::Connection,
+            russh::Error::ChannelOpenFailure(reason) => {
+                return Self::new(
+                    ErrorKind::Ssh,
+                    format!(
+                        "The server would not open another session on the connection ({reason:?})"
+                    ),
+                );
+            }
             _ => ErrorKind::Ssh,
         };
         Self::new(kind, e.to_string())
@@ -243,7 +255,7 @@ impl From<russh_sftp::client::error::Error> for AppError {
             // The session stopped reading from its channel, which drops every request still
             // waiting for a reply, or the channel itself refused to carry a request.
             E::UnexpectedBehavior(msg) if channel_ended(&msg) => {
-                Self::new(ErrorKind::Disconnected, "The connection was closed")
+                Self::new(ErrorKind::Disconnected, CONNECTION_CLOSED)
             }
             E::IO(message) => Self::new(ErrorKind::Disconnected, message),
             other => Self::new(ErrorKind::Sftp, other.to_string()),

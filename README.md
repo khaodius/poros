@@ -49,7 +49,9 @@
   is listed again, and the folders around the cursor are listed ahead, so browsing does not wait on
   the server. Every change Poros makes on a server shows at once in every pane.
 - **Parallel transfers**: each worker uses its own connection, large files are split across
-  idle connections, and the worker count can change while transfers run.
+  idle connections, and the worker count can change while transfers run. Workers that a server
+  refuses a connection, past its session or login limits, wait their turn while the others carry
+  on.
 - **Speed limits by time of day**: rules by weekday and hour set upload and download limits or
   pause a direction, shown in a week view. Running transfers follow each rule as it starts and ends,
   and Ignore schedule in the status bar sets the schedule aside until its next change.
@@ -100,9 +102,12 @@
   permissions are read back, and downloads are checked against `SHA256SUMS`-style files,
   minisign signatures and, through `gpg`, OpenPGP signatures published beside them. See
   [Integrity checks](#integrity-checks).
-- **Automatic recovery**: transfers wait out a dropped connection for up to 10 minutes and resume
-  where they stopped, ones that waited longer try again once Poros reaches the server again, server
-  tabs reconnect on their own, and unfinished transfers come back paused after a restart.
+- **Automatic recovery**: each worker checks its connection before every file and opens it again
+  when it has dropped, and a file whose connection drops under it goes again on a new one without
+  using up a retry, with the reason in the log. Transfers wait out a server that cannot be reached
+  for up to 10 minutes and resume where they stopped, ones that waited longer try again once Poros
+  reaches the server again, server tabs reconnect on their own, and unfinished transfers come back
+  paused after a restart.
 - **Scheduled tasks** synchronize folders, run a server command, or upload, download or copy files
   between saved connections on any protocol, once, every few minutes, hours or days, or at a time
   of day on chosen weekdays. Tasks run while Poros is open, a run missed while it was closed happens

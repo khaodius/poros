@@ -24,7 +24,7 @@ mod worker;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -67,6 +67,14 @@ const SAVE_DELAY: Duration = Duration::from_secs(2);
 const SAVE_PROGRESS_EVERY: Duration = Duration::from_secs(10);
 /// The overall speed averages over this many ticks.
 const SPEED_WINDOW_TICKS: usize = 8;
+/// Workers going through the handshake with one server at once. OpenSSH starts dropping
+/// connections that have not logged in yet past 10 (`MaxStartups 10:30:100`).
+const CONCURRENT_HANDSHAKES: usize = 4;
+/// How long after an SSH server refused a worker a connection of its own that workers ask
+/// for one again, sharing the browsing connection meanwhile.
+const SEPARATE_RETRY_AFTER: Duration = Duration::from_secs(60);
+/// How often the log says that a server refused workers connections, while it keeps doing so.
+const REFUSAL_LOG_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +175,15 @@ pub struct TransferList {
 /// Blocks on the keychain.
 pub type RouteResolver = Arc<dyn Fn(&mut ConnectProfile) -> AppResult<()> + Send + Sync>;
 
+/// One transfer connection to a server, counted among the server's open ones until dropped.
+pub(crate) struct OpenConnection(Arc<AtomicUsize>);
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// What workers need to reach a session's server, kept after the browsing session closes so
 /// queued transfers can still run.
 pub(crate) struct SessionTarget {
@@ -174,8 +191,18 @@ pub(crate) struct SessionTarget {
     pub label: String,
     login: Mutex<Login>,
     /// Set once the server refuses extra connections; workers then open channels on the
-    /// browsing connection instead.
+    /// browsing connection instead. For SSH servers it lasts `SEPARATE_RETRY_AFTER`, then
+    /// workers try connections of their own again.
     pub channels_only: AtomicBool,
+    /// When an SSH server last refused a worker a connection of its own.
+    refused_at: Mutex<Option<Instant>>,
+    /// When the log last said the server refused a worker any connection.
+    refusal_logged_at: Mutex<Option<Instant>>,
+    /// Transfer connections workers have open to the server now.
+    open_connections: Arc<AtomicUsize>,
+    /// Lets only a few workers through the handshake at once, so a server that drops
+    /// connections still waiting to log in, as OpenSSH's `MaxStartups` does, does not drop any.
+    pub handshakes: tokio::sync::Semaphore,
     /// Whether the server ran the configured rsync command, once a worker has tried.
     pub rsync: tokio::sync::Mutex<Option<delta::RsyncCheck>>,
     /// The server's checksum commands once a worker has looked.
@@ -236,6 +263,10 @@ impl SessionTarget {
             label: login.label(),
             login: Mutex::new(login),
             channels_only: AtomicBool::new(false),
+            refused_at: Mutex::new(None),
+            refusal_logged_at: Mutex::new(None),
+            open_connections: Arc::default(),
+            handshakes: tokio::sync::Semaphore::new(CONCURRENT_HANDSHAKES),
             rsync: tokio::sync::Mutex::new(None),
             hashing: tokio::sync::Mutex::new(None),
             shell_refused: AtomicBool::new(false),
@@ -275,6 +306,59 @@ impl SessionTarget {
 
     pub fn is_restored(&self) -> bool {
         self.restored.load(Ordering::Relaxed)
+    }
+
+    /// Whether workers should open connections of their own: an SSH server that refused one
+    /// is asked again once `SEPARATE_RETRY_AFTER` has passed.
+    pub fn takes_separate_connections(&self) -> bool {
+        if !self.channels_only.load(Ordering::Relaxed) {
+            return true;
+        }
+        !self.protocol().is_ftp()
+            && self
+                .refused_at
+                .lock()
+                .unwrap()
+                .is_none_or(|refused_at| refused_at.elapsed() >= SEPARATE_RETRY_AFTER)
+    }
+
+    /// The server refused a worker a connection of its own. True the first time, while
+    /// transfers had not been sharing the browsing connection yet.
+    pub fn refused_separate_connection(&self) -> bool {
+        *self.refused_at.lock().unwrap() = Some(Instant::now());
+        !self.channels_only.swap(true, Ordering::Relaxed)
+    }
+
+    /// The server accepted a worker's connection of its own. True when transfers were sharing
+    /// the browsing connection until then.
+    pub fn accepted_separate_connection(&self) -> bool {
+        if self.protocol().is_ftp() {
+            return false;
+        }
+        *self.refused_at.lock().unwrap() = None;
+        self.channels_only.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether to log that the server refused a worker a connection: once a minute at most, as
+    /// every worker past the server's limit is refused alike.
+    pub fn log_refusal(&self) -> bool {
+        let mut logged_at = self.refusal_logged_at.lock().unwrap();
+        let due = logged_at.is_none_or(|logged_at| logged_at.elapsed() >= REFUSAL_LOG_EVERY);
+        if due {
+            *logged_at = Some(Instant::now());
+        }
+        due
+    }
+
+    /// Counts a transfer connection to the server until the count it returns is dropped.
+    pub fn count_connection(&self) -> OpenConnection {
+        self.open_connections.fetch_add(1, Ordering::Relaxed);
+        OpenConnection(self.open_connections.clone())
+    }
+
+    /// Transfer connections workers have open to the server now.
+    pub fn open_connections(&self) -> usize {
+        self.open_connections.load(Ordering::Relaxed)
     }
 
     /// Works out a restored login's route the first time it connects on its own.

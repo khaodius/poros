@@ -182,7 +182,7 @@ fn is_zero(count: &u64) -> bool {
 /// An SFTP channel of the operation's own, so long server-side work never holds up browsing,
 /// or the browsing one when the server allows no more.
 pub(crate) enum Channel<'a> {
-    Own(RemoteFs),
+    Own(Box<RemoteFs>),
     Shared(&'a RemoteFs),
 }
 
@@ -190,7 +190,7 @@ impl<'a> Channel<'a> {
     async fn open(session: &'a Session) -> AppResult<Channel<'a>> {
         let browsing = session.sftp()?;
         Ok(match session.open_channel().await {
-            Ok(fs) => Self::Own(fs),
+            Ok(fs) => Self::Own(Box::new(fs)),
             Err(_) => Self::Shared(browsing),
         })
     }
