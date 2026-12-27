@@ -6,16 +6,18 @@ pub mod exec;
 pub mod keys;
 pub mod known_hosts;
 pub mod proxy;
+pub mod sudo;
 
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use russh::client::{self, Handle};
+use russh::client::{self, Handle, Msg};
 use russh::keys::PublicKeyOrCertificate;
+use russh::Channel;
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpSocket, TcpStream};
@@ -282,7 +284,7 @@ impl HostKeyApproval {
 
 /// An SSH connection. One closed with [`disconnect`] or let go of is not reported as lost.
 pub struct SshHandle {
-    handle: Handle<ClientHandler>,
+    handle: Arc<Handle<ClientHandler>>,
     /// Shared with the connection's handler, which reports how the connection ended.
     closing: Arc<AtomicBool>,
     /// Why the connection ended, as the handler heard it, when it was not closed on purpose.
@@ -295,6 +297,24 @@ impl SshHandle {
     pub fn end_reason(&self) -> Option<String> {
         self.ended.lock().unwrap().clone()
     }
+
+    /// Opens sessions on this connection for as long as it is open, without keeping it open.
+    pub fn opener(&self) -> ChannelOpener {
+        ChannelOpener(Arc::downgrade(&self.handle))
+    }
+}
+
+/// Opens session channels on a connection held elsewhere, once that connection is wanted.
+#[derive(Clone)]
+pub struct ChannelOpener(Weak<Handle<ClientHandler>>);
+
+impl ChannelOpener {
+    pub async fn open(&self) -> AppResult<Channel<Msg>> {
+        let handle = self.0.upgrade().ok_or_else(|| {
+            AppError::new(ErrorKind::Disconnected, crate::error::CONNECTION_CLOSED)
+        })?;
+        Ok(handle.channel_open_session().await?)
+    }
 }
 
 impl Deref for SshHandle {
@@ -306,8 +326,10 @@ impl Deref for SshHandle {
 }
 
 impl DerefMut for SshHandle {
+    /// Only signing in needs the handle mutably, and it does so before anything opens channels
+    /// through an [`opener`](SshHandle::opener).
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.handle
+        Arc::get_mut(&mut self.handle).expect("the connection is shared only once signed in")
     }
 }
 
@@ -738,7 +760,7 @@ impl Attempt<'_> {
                 return Err(connection_error(error, hop_profile));
             }
             Ok(Ok(handle)) => SshHandle {
-                handle,
+                handle: Arc::new(handle),
                 closing,
                 ended,
             },

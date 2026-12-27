@@ -187,6 +187,14 @@ export const remote = {
     call<SessionInfo>("reconnect", { sessionId, hostKeyApproval: hostKeyApproval ?? null }),
   adopt: (sessionId: string) => call<SessionInfo>("adopt_session", { sessionId }),
   disconnect: (sessionId: string) => call<void>("disconnect", { sessionId }),
+  /**
+   * Checks the sudo password for the session's server. From then on, what the account is refused
+   * there is asked again as root.
+   */
+  sudo: (sessionId: string, password: string) =>
+    call<void>("session_sudo", { sessionId, password }),
+  /** Stops asking anything as root on the session's server. */
+  revokeSudo: (sessionId: string) => call<void>("session_sudo_revoke", { sessionId }),
   list: (sessionId: string, path: string) => call<DirListing>("remote_list", { sessionId, path }),
   mkdir: (sessionId: string, parent: string, name: string) =>
     call<string>("remote_mkdir", { sessionId, parent, name }),

@@ -55,6 +55,7 @@ use crate::format::{format_duration, format_size};
 use crate::protocol::{Protocol, RemoteFileSystem};
 use crate::session::{Session, SessionManager};
 use crate::settings::TransferSettings;
+use crate::sftp::SudoAccess;
 use crate::ssh::ConnectProfile;
 use crate::{local, remote_path};
 use limiter::RateLimiter;
@@ -235,6 +236,8 @@ pub(crate) struct Login {
     /// server the vault is on, and every connection a worker opens with it is put inside the
     /// vault before anything is read or written.
     pub vault: Option<Arc<VaultFs>>,
+    /// The sudo password given for the session, for the SFTP channels workers open.
+    pub sudo: SudoAccess,
 }
 
 impl Login {
@@ -245,6 +248,7 @@ impl Login {
             browsing_session: session.id.clone(),
             browsing_files: (session.protocol() != Protocol::Sftp).then(|| session.files()),
             vault: session.vault().cloned(),
+            sudo: session.sudo.clone(),
         }
     }
 
@@ -1458,6 +1462,7 @@ mod tests {
             browsing_session: "restored".into(),
             browsing_files: None,
             vault: None,
+            sudo: SudoAccess::default(),
         }
     }
 

@@ -93,6 +93,21 @@ export const dialogs = {
   },
   permissionOfClass: "{who}: {permission}",
 
+  // components/SudoDialog
+  useSudoOn: "Usar sudo en {label}",
+  sudoFolderRefused: "{username} no tiene permiso para abrir {path}.",
+  sudoTransfersRefused: {
+    one: "El servidor rechazó una transferencia de {username}.",
+    many: "El servidor rechazó {count} de transferencias de {username}.",
+    other: "El servidor rechazó {count} transferencias de {username}.",
+  },
+  sudoWhileInUse:
+    "Escribe la contraseña de sudo, como en una terminal. Hasta que te desconectes o dejes de usar sudo, lo que se le niegue a {username} en este servidor se vuelve a intentar como root. Todo lo demás se sigue haciendo como {username}.",
+  sudoPasswordFor: "Contraseña de sudo de {username}",
+  sudoWrongPassword: "sudo no aceptó esa contraseña. Vuelve a intentarlo.",
+  sudoUnavailable: "No se puede usar sudo aquí: {reason}",
+  useSudo: "Usar sudo",
+
   // lib/deletion
   deletedCount: {
     one: "{count} eliminado",

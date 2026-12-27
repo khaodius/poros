@@ -406,7 +406,7 @@ impl EditorManager {
             .target
             .connect(&self.sessions.known_hosts, "editor")
             .await?;
-        let fs = match session::open_sftp(&handle).await {
+        let fs = match session::open_sftp(&handle, remote.target.sudo()).await {
             Ok(fs) => fs,
             Err(error) => {
                 ssh::disconnect(&handle).await;

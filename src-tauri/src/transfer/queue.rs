@@ -408,6 +408,8 @@ pub struct Job {
     pub delta_bytes: Option<u64>,
     /// The servers of a relay sent the file to each other.
     pub direct: bool,
+    /// Its last failure was the SFTP server refusing the account for lack of permission.
+    pub sudo_may_help: bool,
     run: Option<Arc<JobRun>>,
     workers: u32,
     stop: Option<StopReason>,
@@ -451,6 +453,7 @@ impl Job {
             reconnecting: self.reconnecting,
             label: self.spec.batch.as_ref().map(|batch| batch.label.clone()),
             unattended: self.spec.runs_unattended(),
+            sudo_may_help: self.state == JobState::Failed && self.sudo_may_help,
         }
     }
 }
@@ -492,6 +495,9 @@ pub struct JobSnapshot {
     /// A run follows it, so it goes while transfers wait for Start.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unattended: bool,
+    /// It failed because the SFTP server refused the account, which sudo may get past.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sudo_may_help: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -770,6 +776,7 @@ impl Queue {
                 speed: 0,
                 delta_bytes: None,
                 direct: false,
+                sudo_may_help: false,
                 run: None,
                 workers: 0,
                 stop: None,
@@ -1136,6 +1143,7 @@ impl Queue {
         } else {
             self.totals.failed += u64::from(counted);
             job.state = JobState::Failed;
+            job.sudo_may_help = failure.sudo_may_help;
             job.error = Some(failure.message);
             job.unreachable_since = given_up_since;
         }

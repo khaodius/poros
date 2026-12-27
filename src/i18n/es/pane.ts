@@ -198,6 +198,10 @@ export const pane = {
       "También se eliminan todas las versiones anteriores y los archivos eliminados que se conservan en los buckets.",
   },
   mountAsDrive: "Montar como unidad...",
+  sudo: "sudo",
+  sudoInUse:
+    "Lo que aquí se le niega a {username} se hace como root. Haz clic para dejar de usar sudo.",
+  openWithSudo: "Abrir con sudo...",
 
   // components/PathBar
   clickToTypeOrCopy: "Haz clic para escribir o copiar la ruta (Ctrl+L)",

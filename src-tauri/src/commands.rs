@@ -6,6 +6,7 @@ use tauri::ipc::Channel;
 use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, ResourceId, State, Webview, WebviewWindow,
 };
+use zeroize::Zeroizing;
 
 use crate::automation::remote_command::{CommandRequest, CommandResult, CommandRunner};
 use crate::automation::scheduler::{ScheduledTask, Scheduler, TaskView};
@@ -200,6 +201,28 @@ pub async fn disconnect(
     // The page asked before closing a session with a drive.
     mounts.end_for_session(&session_id).await;
     sessions.disconnect(&session_id).await
+}
+
+/// Checks the sudo password for a session's server. From then on, what the account is refused
+/// there for lack of permission is asked again as root, as `sudo` would run it.
+#[tauri::command]
+pub async fn session_sudo(
+    sessions: State<'_, Arc<SessionManager>>,
+    session_id: String,
+    password: String,
+) -> AppResult<()> {
+    sessions
+        .grant_sudo(&session_id, Zeroizing::new(password))
+        .await
+}
+
+/// Stops asking anything as root on a session's server.
+#[tauri::command]
+pub async fn session_sudo_revoke(
+    sessions: State<'_, Arc<SessionManager>>,
+    session_id: String,
+) -> AppResult<()> {
+    sessions.revoke_sudo(&session_id).await
 }
 
 /// Opens the Cryptomator vault in the folder `path` on a session's server. The vault gets a

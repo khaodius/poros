@@ -67,6 +67,19 @@ export const dialogs = {
   },
   permissionOfClass: "{who}の{permission}",
 
+  // components/SudoDialog
+  useSudoOn: "{label} で sudo を使用",
+  sudoFolderRefused: "{username} には {path} を開く権限がありません。",
+  sudoTransfersRefused: {
+    other: "サーバーが {username} の転送を {count} 件拒否しました。",
+  },
+  sudoWhileInUse:
+    "ターミナルと同じように sudo のパスワードを入力してください。切断するか sudo の使用をやめるまで、このサーバーで {username} に拒否された操作は root として再試行されます。それ以外の操作は引き続き {username} として行われます。",
+  sudoPasswordFor: "{username} の sudo パスワード",
+  sudoWrongPassword: "sudo がこのパスワードを受け付けませんでした。もう一度お試しください。",
+  sudoUnavailable: "ここでは sudo を使用できません: {reason}",
+  useSudo: "sudo を使用",
+
   // lib/deletion
   deletedCount: { other: "{count} 個を削除済み" },
   countingToDelete: "削除する項目を数えています...",

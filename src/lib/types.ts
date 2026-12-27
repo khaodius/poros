@@ -184,6 +184,8 @@ export interface SessionInfo {
   sharing?: ShareCapabilities;
   /** Listings give times only to the minute, or to the day, as FTP's `LIST` does. */
   coarseTimes?: boolean;
+  /** What the account is refused goes again as root, with the sudo password the user gave. */
+  sudo?: boolean;
 }
 
 export type ErrorKind =
@@ -220,6 +222,8 @@ export interface AppError {
   message: string;
   hostKey?: HostKeyInfo;
   path?: string;
+  /** An SFTP server refused this to the account, which its sudo password may get past. */
+  sudoMayHelp?: boolean;
 }
 
 export type LogLevel = "info" | "warn" | "error" | "server";
@@ -286,6 +290,8 @@ export interface JobSnapshot {
   label?: string;
   /** A scheduled run follows it, so it goes while transfers wait for Start. */
   unattended?: boolean;
+  /** It failed because the SFTP server refused the account, which sudo may get past. */
+  sudoMayHelp?: boolean;
 }
 
 export interface QueueCounts {

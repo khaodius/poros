@@ -300,7 +300,7 @@ async fn change_owner(
     }
     let fs = session.sftp()?;
     let paths: Vec<String> = request.paths.iter().map(|path| fs.resolve(path)).collect();
-    if !(features.commands && super::server::runs_commands(session).await) {
+    if !(features.commands && super::server::commands_for_files(session).await) {
         return change_owner_by_number(session, &paths, owner, group, request, progress).await;
     }
     let options = if request.recursive { "-R -P" } else { "-h" };

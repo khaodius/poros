@@ -39,6 +39,7 @@ export const transfers = {
   failedUnknownError: "失敗: 不明なエラー",
   rowTitle: "転送元: {source}\n転送先: {target}",
   rowTitleQueuedByTask: "転送元: {source}\n転送先: {target}\nタスク「{task}」が追加",
+  retryWithSudo: "sudo で再試行...",
 
   // lib/progressBars
   sizeOfSize: "{transferred} / {size}",

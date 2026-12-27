@@ -79,6 +79,20 @@ export const dialogs = {
   },
   permissionOfClass: "{who}: {permission}",
 
+  // components/SudoDialog
+  useSudoOn: "sudo auf {label} verwenden",
+  sudoFolderRefused: "{username} darf {path} nicht öffnen.",
+  sudoTransfersRefused: {
+    one: "Der Server hat {username} eine Übertragung verweigert.",
+    other: "Der Server hat {username} {count} Übertragungen verweigert.",
+  },
+  sudoWhileInUse:
+    "Geben Sie das sudo-Passwort ein, wie in einem Terminal. Bis Sie die Verbindung trennen oder sudo beenden, wird alles, was {username} auf diesem Server verweigert wird, erneut als root versucht. Alles andere geschieht weiterhin als {username}.",
+  sudoPasswordFor: "sudo-Passwort für {username}",
+  sudoWrongPassword: "sudo hat dieses Passwort nicht angenommen. Versuchen Sie es erneut.",
+  sudoUnavailable: "sudo kann hier nicht verwendet werden: {reason}",
+  useSudo: "sudo verwenden",
+
   // lib/deletion
   deletedCount: { one: "{count} gelöscht", other: "{count} gelöscht" },
   countingToDelete: "Zu Löschendes wird gezählt...",

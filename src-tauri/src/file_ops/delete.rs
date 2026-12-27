@@ -12,7 +12,7 @@ use russh::{ChannelMsg, Sig};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
-use super::server::runs_commands;
+use super::server::commands_for_files;
 use super::{Channel, DeleteSummary, Method, Progress, ServerFeatures};
 use crate::error::{AppError, AppResult, ErrorKind};
 use crate::model::EntryKind;
@@ -68,7 +68,7 @@ pub async fn delete(
     }
     progress.set_counting(true);
     let mut left = paths;
-    if features.commands && runs_commands(session).await {
+    if features.commands && commands_for_files(session).await {
         let commands = Commands {
             session,
             fs,

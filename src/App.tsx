@@ -21,6 +21,7 @@ import { MountDialog } from "./components/MountDialog";
 import { SaveConnectionDialog } from "./components/SaveConnectionDialog";
 import { SchedulerDialog } from "./components/SchedulerDialog";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { SudoDialog } from "./components/SudoDialog";
 import { SplashScreen } from "./components/SplashScreen";
 import { StatusBar } from "./components/StatusBar";
 import { SyncDialog } from "./components/SyncDialog";
@@ -549,6 +550,7 @@ export function App() {
       <ExternalEditsHost />
       <FileOperationsHost />
       <HostKeyDialog />
+      <SudoDialog />
       <CommandOutputDialog />
       {isMainWindow() && <WhenDoneCountdown />}
       <Toasts />

@@ -144,6 +144,10 @@ export const pane = {
     other: "バケットに残っている古いバージョンと削除済みのファイルもすべて削除されます。",
   },
   mountAsDrive: "ドライブとしてマウント...",
+  sudo: "sudo",
+  sudoInUse:
+    "ここで {username} に拒否された操作は root として行われます。クリックすると sudo の使用をやめます。",
+  openWithSudo: "sudo で開く...",
 
   // components/PathBar
   clickToTypeOrCopy: "クリックしてパスを入力またはコピー (Ctrl+L)",

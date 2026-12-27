@@ -167,6 +167,10 @@ export const pane = {
       "Alle älteren Versionen und gelöschten Dateien, die die Buckets aufbewahren, werden ebenfalls gelöscht.",
   },
   mountAsDrive: "Als Laufwerk einbinden...",
+  sudo: "sudo",
+  sudoInUse:
+    "Was {username} hier verweigert wird, geschieht als root. Klicken Sie, um sudo nicht mehr zu verwenden.",
+  openWithSudo: "Mit sudo öffnen...",
 
   // components/PathBar
   clickToTypeOrCopy: "Klicken, um den Pfad einzugeben oder zu kopieren (Ctrl+L)",

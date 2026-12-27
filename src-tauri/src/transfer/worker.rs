@@ -496,7 +496,7 @@ async fn connect_directly(
             &quiet,
         )
         .await?;
-        match session::open_sftp(&connection.handle).await {
+        match session::open_sftp(&connection.handle, &login.sudo).await {
             Ok(fs) => WorkerConnection::sftp(fs, Some(connection.handle)),
             Err(error) => {
                 ssh::disconnect(&connection.handle).await;

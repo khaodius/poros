@@ -530,6 +530,56 @@ describe("a refresh that fails", () => {
   });
 });
 
+describe("a folder the server refuses the account", () => {
+  const refused: AppError = { kind: "permissionDenied", message: "denied", sudoMayHelp: true };
+
+  it("opens once the sudo password is accepted, as in a terminal", async () => {
+    const server = new FakeServer();
+    const elevate = vi.fn(async () => true);
+    const view = await mount(server.source("one"), { elevate });
+    await server.answer("/home", ["notes.txt"]);
+    await act(async () => void view.pane.navigate("/root"));
+    await server.fail("/root", refused);
+    expect(elevate).toHaveBeenCalledWith("/root", true);
+    await server.answer("/root", ["secrets"]);
+    expect(view.pane.listing?.path).toBe("/root");
+    expect(view.pane.error).toBeNull();
+  });
+
+  it("tells a refresh from the user going to the folder", async () => {
+    const server = new FakeServer();
+    const elevate = vi.fn(async () => false);
+    const view = await mount(server.source("one"), { elevate });
+    await server.answer("/home", ["notes.txt"]);
+    await act(async () => void view.pane.refresh());
+    await server.fail("/home", refused);
+    expect(elevate).toHaveBeenCalledWith("/home", false);
+  });
+
+  it("shows the refusal when no password is given", async () => {
+    const server = new FakeServer();
+    const elevate = vi.fn(async () => false);
+    const view = await mount(server.source("one"), { elevate });
+    await server.answer("/home", ["notes.txt"]);
+    await act(async () => void view.pane.navigate("/root"));
+    await server.fail("/root", refused);
+    expect(server.waiting).toBe(0);
+    expect(view.pane.listing?.path).toBe("/home");
+    expect(view.pane.error).toEqual(refused);
+  });
+
+  it("does not ask for a refusal sudo cannot get past", async () => {
+    const server = new FakeServer();
+    const elevate = vi.fn(async () => true);
+    const view = await mount(server.source("one"), { elevate });
+    await server.answer("/home", ["notes.txt"]);
+    await act(async () => void view.pane.navigate("/root"));
+    await server.fail("/root", { kind: "permissionDenied", message: "denied (even as root)" });
+    expect(elevate).not.toHaveBeenCalled();
+    expect(view.pane.error?.kind).toBe("permissionDenied");
+  });
+});
+
 describe("search results in a pane that remembers listings", () => {
   const found: DirListing = {
     path: "/home",

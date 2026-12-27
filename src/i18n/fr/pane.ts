@@ -196,6 +196,10 @@ export const pane = {
       "Toutes les anciennes versions et les fichiers supprimés conservés dans les compartiments disparaissent aussi.",
   },
   mountAsDrive: "Monter comme lecteur...",
+  sudo: "sudo",
+  sudoInUse:
+    "Ce qui est refusé ici à {username} se fait en tant que root. Cliquez pour arrêter d’utiliser sudo.",
+  openWithSudo: "Ouvrir avec sudo...",
 
   // components/PathBar
   clickToTypeOrCopy: "Cliquez pour saisir ou copier le chemin (Ctrl+L)",

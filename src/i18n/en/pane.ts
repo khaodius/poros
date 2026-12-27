@@ -155,6 +155,9 @@ export const pane = {
     other: "Every older version and deleted file kept in the buckets goes too.",
   },
   mountAsDrive: "Mount as drive...",
+  sudo: "sudo",
+  sudoInUse: "What {username} is refused here is done as root. Click to stop using sudo.",
+  openWithSudo: "Open with sudo...",
 
   // components/PathBar
   clickToTypeOrCopy: "Click to type or copy the path (Ctrl+L)",
