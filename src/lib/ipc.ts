@@ -1,6 +1,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { Update } from "@tauri-apps/plugin-updater";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { OverlayDrawing, OverlayStart, ScreenRegion } from "./fileFlight";
 import type { PanePicture } from "./panePicture";
 import { parsePreviewFrame } from "./previewFrame";
 import type {
@@ -134,6 +136,15 @@ export const DRAG_PREVIEW_PICTURE_EVENT = "poros://drag-preview-picture";
 export const DRAG_PREVIEW_SHOWN_EVENT = "poros://drag-preview-shown";
 /** Sent by the drag preview when the mouse button comes up over it. */
 export const DRAG_PREVIEW_RELEASED_EVENT = "poros://drag-preview-released";
+/** Mirrored in src-tauri/src/flight_overlay.rs. Gives the flight overlay a window's flights. */
+export const FLIGHT_OVERLAY_EVENT = "poros://flight-overlay";
+/** Sent by a window to the flight overlay as its flights' ends move. */
+export const FLIGHT_OVERLAY_FOLLOW_EVENT = "poros://flight-overlay-follow";
+/**
+ * Mirrored in src-tauri/src/flight_overlay.rs. Tells a window the overlay shows its drawing up
+ * to the generation sent with it.
+ */
+export const FLIGHT_OVERLAY_SHOWN_EVENT = "poros://flight-overlay-shown";
 /** Sent to every window by the window the user turns to, with its label. */
 export const WINDOW_USED_EVENT = "poros://window-used";
 /** Sent between windows whose panes are compared with each other (Compare folders). */
@@ -152,6 +163,8 @@ export const DRAG_OUT_HOVER_EVENT = "poros://drag-out-hover";
 export const MAIN_WINDOW = "main";
 /** The window that previews a tab dragged out onto the desktop. */
 export const DRAG_PREVIEW_WINDOW = "drag-preview";
+/** The see-through window that flying files cross the desktop in; see state/flightOverlay.ts. */
+export const FLIGHT_OVERLAY_WINDOW = "flight-overlay";
 
 export function toAppError(rejection: unknown): AppError {
   if (rejection && typeof rejection === "object" && "kind" in rejection && "message" in rejection) {
@@ -579,6 +592,27 @@ export const dragPreview = {
   reveal: () => call<void>("drag_preview_reveal"),
 };
 
+/**
+ * The see-through window above every other that flights a window hands over cross the desktop
+ * in, while a pane is dragged out past that window's edge.
+ */
+export const flightOverlay = {
+  /** Whether the system can show it: windows must be see-through and placeable. */
+  available: () => call<boolean>("flight_overlay_available"),
+  /** Opens it hidden, so its page has loaded by the time flights are handed over. */
+  prepare: () => call<void>("flight_overlay_prepare"),
+  /**
+   * Hands over the calling window's flights, to be drawn over `region`; null takes them back.
+   * It hides once no window has flights in it.
+   */
+  update: (drawing: OverlayDrawing | null, region: ScreenRegion | null) =>
+    call<void>("flight_overlay_update", { drawing, region }),
+  /** Called by the overlay once it listens; returns what to draw, if anything. */
+  ready: () => call<OverlayStart>("flight_overlay_ready"),
+  /** Shows the overlay once it has drawn, and tells each window up to which drawing it has. */
+  reveal: (drawn: Record<string, number>) => call<void>("flight_overlay_reveal", { drawn }),
+};
+
 export const updates = {
   /**
    * Downloads the update `check()` found and verifies its signature. It then installs, or on
@@ -619,6 +653,9 @@ export const onDragPreviewShown = (handler: (drag: number) => void) =>
 /** The mouse button came up over the drag preview, out of sight of the window dragging. */
 export const onDragPreviewReleased = (handler: () => void) =>
   subscribe(DRAG_PREVIEW_RELEASED_EVENT, handler);
+/** The flight overlay shows this window's flights, up to the drawing `generation`. */
+export const onFlightOverlayShown = (handler: (generation: number) => void) =>
+  getCurrentWindow().listen<number>(FLIGHT_OVERLAY_SHOWN_EVENT, (event) => handler(event.payload));
 export const onDragOut = (handler: (state: { active: boolean }) => void) =>
   subscribe(DRAG_OUT_EVENT, handler);
 export const onDragOutHover = (handler: (hover: DragOutHover) => void) =>

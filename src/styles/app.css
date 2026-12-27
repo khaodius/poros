@@ -5977,10 +5977,37 @@ textarea::placeholder {
   pointer-events: none;
 }
 
-/* Moves a flight after the row it lands in, should that row move on the way. */
 .flight-track {
   position: absolute;
   inset: 0;
+}
+
+/* Drawn by the flight overlay instead, out past the window's edge too. */
+.flight-track.is-hidden {
+  visibility: hidden;
+}
+
+/* Moves part of a flight after the pane it leaves and what it lands in, should they move. */
+.flight-anchor {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* The flight overlay: flights handed over by a window, over the desktop. */
+.flight-overlay {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* One window's flights, in its coordinates, laid over where its content is on screen. */
+.flight-overlay-window {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
 }
 
 .flight-icon,

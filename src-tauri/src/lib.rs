@@ -21,6 +21,8 @@ pub mod external_editor;
 pub mod file_ops;
 pub mod file_preview;
 #[cfg(feature = "gui")]
+pub mod flight_overlay;
+#[cfg(feature = "gui")]
 pub mod fonts;
 pub mod format;
 pub mod ftp;
@@ -78,6 +80,7 @@ use {
     external_editor::ExternalEditManager,
     file_ops::FileOperations,
     file_preview::FilePreviews,
+    flight_overlay::{FlightOverlay, FLIGHT_OVERLAY_WINDOW},
     mount::manager::{MountManager, SPOOL_FOLDER},
     search::SearchManager,
     session::SessionManager,
@@ -216,6 +219,7 @@ pub fn run() {
             app.manage(PendingWindows::default());
             app.manage(PendingUpdate::default());
             app.manage(DragPreview::new(desktop::can_see_through_windows()));
+            app.manage(FlightOverlay::new());
             // Last, since tasks take everything above from the app's state.
             let scheduler = Scheduler::load(config_dir.join("schedules.json"), events.clone());
             app.manage(events);
@@ -228,8 +232,9 @@ pub fn run() {
                 return;
             }
             let window = webview.window();
-            // The drag preview shows itself only while a tab is dragged over the desktop.
-            if window.label() == DRAG_PREVIEW_WINDOW {
+            // The drag preview shows itself only while a tab is dragged over the desktop, and the
+            // flight overlay only while files fly over it.
+            if window.label() == DRAG_PREVIEW_WINDOW || window.label() == FLIGHT_OVERLAY_WINDOW {
                 return;
             }
             tauri::async_runtime::spawn(async move {
@@ -243,7 +248,7 @@ pub fn run() {
             if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
                 window.state::<DragOut>().dropped_on_poros(paths);
             }
-            if window.label() == DRAG_PREVIEW_WINDOW {
+            if window.label() == DRAG_PREVIEW_WINDOW || window.label() == FLIGHT_OVERLAY_WINDOW {
                 return;
             }
             let workspace = window.state::<WorkspaceStore>();
@@ -276,7 +281,9 @@ pub fn run() {
                         .app_handle()
                         .webview_windows()
                         .into_iter()
-                        .filter(|(label, _)| label != DRAG_PREVIEW_WINDOW)
+                        .filter(|(label, _)| {
+                            label != DRAG_PREVIEW_WINDOW && label != FLIGHT_OVERLAY_WINDOW
+                        })
                         .filter_map(|(label, webview)| {
                             FrameUpdate::of(&webview).map(|update| (label, update))
                         })
@@ -448,6 +455,11 @@ pub fn run() {
             commands::drag_preview_taken_over,
             commands::drag_preview_ready,
             commands::drag_preview_reveal,
+            commands::flight_overlay_available,
+            commands::flight_overlay_prepare,
+            commands::flight_overlay_update,
+            commands::flight_overlay_ready,
+            commands::flight_overlay_reveal,
             commands::drag_out,
             commands::update_download,
             commands::update_versions,

@@ -3,10 +3,12 @@ import {
   MAX_FLIGHT_ICONS,
   heapOffsets,
   intersects,
+  landingShare,
   pileOf,
   planArrival,
   planFlight,
   seededRandom,
+  shiftAt,
   toKeyframe,
 } from "./fileFlight";
 import type { IconSubject } from "./systemIcons";
@@ -203,5 +205,43 @@ describe("intersects", () => {
     expect(intersects({ left: 10, top: 120, width: 20, height: 20 }, list)).toBe(true);
     expect(intersects({ left: 10, top: 520, width: 20, height: 20 }, list)).toBe(false);
     expect(intersects({ left: 10, top: 120, width: 0, height: 0 }, list)).toBe(false);
+  });
+});
+
+describe("landingShare", () => {
+  const { path, firstLanding } = planArrival({
+    source: { x: 120, y: 300 },
+    landing: { x: 860, y: 180 },
+    landingScale: 1,
+    delay: 100,
+    random: seededRandom(3),
+  });
+
+  it("keeps to the pane left until the icon sets off, and to the landing once it is down", () => {
+    expect(landingShare(path, 0)).toBe(0);
+    expect(landingShare(path, 100 + path.duration * 0.2)).toBe(0);
+    expect(landingShare(path, firstLanding)).toBe(1);
+    expect(landingShare(path, path.delay + path.duration)).toBe(1);
+  });
+
+  it("hands over from one end to the other smoothly along the arc", () => {
+    const times = Array.from({ length: 41 }, (_, step) => (path.duration * step) / 40 + 100);
+    const shares = times.map((time) => landingShare(path, time));
+    for (let index = 1; index < shares.length; index++) {
+      expect(shares[index]).toBeGreaterThanOrEqual(shares[index - 1]);
+      expect(shares[index] - shares[index - 1]).toBeLessThan(0.25);
+    }
+    const middle = path.delay + path.duration * ((0.24 + 0.72) / 2);
+    expect(landingShare(path, middle)).toBeCloseTo(0.5);
+  });
+});
+
+describe("shiftAt", () => {
+  const shifts = { from: { x: -40, y: 0 }, to: { x: 300, y: 120 } };
+
+  it("moves an icon with the pane it left, then with what it lands in", () => {
+    expect(shiftAt(shifts, 0)).toEqual({ x: -40, y: 0 });
+    expect(shiftAt(shifts, 1)).toEqual({ x: 300, y: 120 });
+    expect(shiftAt(shifts, 0.5)).toEqual({ x: 130, y: 60 });
   });
 });

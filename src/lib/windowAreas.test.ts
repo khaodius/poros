@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { heldWindowCorner, windowAt, type WindowArea } from "./windowAreas";
+import {
+  coveringArea,
+  heldWindowCorner,
+  windowAt,
+  type WindowArea,
+  type WorkArea,
+} from "./windowAreas";
 
 const area = (label: string, left: number, top: number, scale = 1): WindowArea => ({
   label,
@@ -58,5 +64,37 @@ describe("heldWindowCorner", () => {
 
   it("uses the given scale when the pointer is on no screen", () => {
     expect(heldWindowCorner(screens, { x: 5000, y: 50 }, grab, 2)).toEqual({ x: 4880, y: 18 });
+  });
+});
+
+describe("coveringArea", () => {
+  const screens: WorkArea[] = [
+    { left: 0, top: 0, width: 2560, height: 1392, scale: 1.5 },
+    { left: 2560, top: 200, width: 1920, height: 1040, scale: 1 },
+  ];
+
+  it("covers the screen a window is on, less its taskbar", () => {
+    const window = { left: 100, top: 80, width: 1600, height: 900 };
+    expect(coveringArea(screens, [window])).toEqual({
+      left: 0,
+      top: 0,
+      width: 2560,
+      height: 1392,
+    });
+  });
+
+  it("covers every screen the window and the pointer are on", () => {
+    const window = { left: 100, top: 80, width: 1600, height: 900 };
+    const pointer = { left: 3000, top: 500, width: 1, height: 1 };
+    expect(coveringArea(screens, [window, pointer])).toEqual({
+      left: 0,
+      top: 0,
+      width: 4480,
+      height: 1392,
+    });
+  });
+
+  it("covers nothing off every screen", () => {
+    expect(coveringArea(screens, [{ left: -900, top: 0, width: 10, height: 10 }])).toBeNull();
   });
 });

@@ -140,6 +140,8 @@
 - **Flying files**, off until you want them: each file you send, move or copy hops out of its pane
   with its own system icon as it finishes and lands on the row where it went, which appears as
   the file lands in it, or on the folder it went into, with piles for files that finish together.
+  Drag either pane by its tab while files fly and they keep to it, out past the window's edge onto
+  the desktop too.
 - **Date groups** like Windows Explorer's: local files sit under Today, Yesterday, Earlier this
   week and so on, each group collapsible, with a switch in Settings > Appearance for local and
   server lists.

@@ -7,7 +7,12 @@ import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import type { PaneListings } from "../hooks/usePane";
 import { onRemoteChange } from "../lib/fileSource";
-import { DRAG_PREVIEW_WINDOW, LISTING_CACHE_EVENT, MAIN_WINDOW } from "../lib/ipc";
+import {
+  DRAG_PREVIEW_WINDOW,
+  FLIGHT_OVERLAY_WINDOW,
+  LISTING_CACHE_EVENT,
+  MAIN_WINDOW,
+} from "../lib/ipc";
 import { ListingCache, listingScope, outlivesSession } from "../lib/listingCache";
 import { ListingShare, parseListingMessage, type ListingMessage } from "../lib/listingShare";
 import { childPath, isWithin, remoteParent, samePath } from "../lib/path";
@@ -229,7 +234,11 @@ export function startSharingListings(): () => void {
     void getAllWindows()
       .then((open) => {
         const labels = open.map((entry) => entry.label);
-        listingShare.prune(labels.filter((other) => other !== DRAG_PREVIEW_WINDOW));
+        listingShare.prune(
+          labels.filter(
+            (other) => other !== DRAG_PREVIEW_WINDOW && other !== FLIGHT_OVERLAY_WINDOW,
+          ),
+        );
       })
       .catch(() => undefined);
   }, PRUNE_MILLIS);

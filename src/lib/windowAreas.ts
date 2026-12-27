@@ -8,7 +8,7 @@ import {
   getCurrentWindow,
   type Window,
 } from "@tauri-apps/api/window";
-import { DRAG_PREVIEW_WINDOW, MAIN_WINDOW } from "./ipc";
+import { DRAG_PREVIEW_WINDOW, FLIGHT_OVERLAY_WINDOW, MAIN_WINDOW } from "./ipc";
 
 /** A window's content area on screen, in physical pixels. */
 export interface WindowArea {
@@ -82,7 +82,9 @@ export async function measureWindows(): Promise<void> {
   try {
     const current = getCurrentWindow().label;
     const [all, monitors] = await Promise.all([getAllWindows(), availableMonitors()]);
-    const workspaces = all.filter((entry) => entry.label !== DRAG_PREVIEW_WINDOW);
+    const workspaces = all.filter(
+      (entry) => entry.label !== DRAG_PREVIEW_WINDOW && entry.label !== FLIGHT_OVERLAY_WINDOW,
+    );
     const areas = await Promise.all(workspaces.map(areaOf));
     thisWindow = areas.find((area) => area?.label === current) ?? null;
     otherWindows = areas.filter(
@@ -141,6 +143,39 @@ export function landingCorner(pointer: ScreenPoint, grab: { x: number; y: number
 /** How much the screen holding a point, in physical pixels, scales logical pixels. */
 export function scaleAt(point: ScreenPoint): number {
   return workAreaAt(workAreas, point)?.scale ?? thisWindow?.scale ?? (window.devicePixelRatio || 1);
+}
+
+/** This window's content on screen, once a drag has measured it. */
+export function thisWindowArea(): WindowArea | null {
+  return thisWindow;
+}
+
+function overlaps(first: ScreenRect, second: ScreenRect): boolean {
+  return (
+    first.left < second.left + second.width &&
+    second.left < first.left + first.width &&
+    first.top < second.top + second.height &&
+    second.top < first.top + first.height
+  );
+}
+
+/**
+ * The part of the screen taken by the screens any of `rects` touch, less their taskbars and
+ * docks; null when none of them is on a screen.
+ */
+export function coveringArea(areas: WorkArea[], rects: ScreenRect[]): ScreenRect | null {
+  const touched = areas.filter((area) => rects.some((rect) => overlaps(area, rect)));
+  if (touched.length === 0) return null;
+  const left = Math.min(...touched.map((area) => area.left));
+  const top = Math.min(...touched.map((area) => area.top));
+  const right = Math.max(...touched.map((area) => area.left + area.width));
+  const bottom = Math.max(...touched.map((area) => area.top + area.height));
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+/** The screens that `rects` touch, as `coveringArea` takes them, once a drag has measured them. */
+export function screensCovering(rects: ScreenRect[]): ScreenRect | null {
+  return coveringArea(workAreas, rects);
 }
 
 /** A point in this window on the screen, in physical pixels, once the window is measured. */
