@@ -58,6 +58,7 @@ import { matchWindowBackground, revealWindow } from "./lib/windowReveal";
 import type { LogRecord, StoreName } from "./lib/types";
 import { startClipboard } from "./state/clipboardStore";
 import { hitTest, useDragStore, type DragPayload } from "./state/dragStore";
+import { startFlightOverlay } from "./state/flightOverlay";
 import { useLayoutStore } from "./state/layoutStore";
 import { startSharingListings } from "./state/listings";
 import { useLogStore } from "./state/logStore";
@@ -477,6 +478,7 @@ export function App() {
   useCloseGuard();
   useTabDragsBetweenWindows();
   useDragPreviewOnDesktop();
+  useEffect(() => startFlightOverlay(), []);
   useSystemFileDrops();
   useShortcuts();
   useSideButtonsInPanes();

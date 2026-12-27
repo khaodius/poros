@@ -4,7 +4,13 @@
 import { emit, emitTo } from "@tauri-apps/api/event";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { useStore } from "zustand";
-import { DRAG_PREVIEW_WINDOW, FOLDER_COMPARE_EVENT, onSyncProgress, sync } from "../lib/ipc";
+import {
+  DRAG_PREVIEW_WINDOW,
+  FLIGHT_OVERLAY_WINDOW,
+  FOLDER_COMPARE_EVENT,
+  onSyncProgress,
+  sync,
+} from "../lib/ipc";
 import { createFolderCompare, type FolderCompareState } from "./folderCompare";
 import { listPanes } from "./paneRegistry";
 import { useSettingsStore } from "./settingsStore";
@@ -25,7 +31,12 @@ export const folderCompare = createFolderCompare({
   otherWindows: async () =>
     (await getAllWindows())
       .map((entry) => entry.label)
-      .filter((label) => label !== WINDOW_LABEL && label !== DRAG_PREVIEW_WINDOW),
+      .filter(
+        (label) =>
+          label !== WINDOW_LABEL &&
+          label !== DRAG_PREVIEW_WINDOW &&
+          label !== FLIGHT_OVERLAY_WINDOW,
+      ),
   panes: () =>
     listPanes().map((pane) => ({
       tabId: pane.tabId,

@@ -36,6 +36,72 @@ export interface IconPath {
   duration: number;
 }
 
+export interface FlyingIcon {
+  subject: IconSubject;
+  path: IconPath;
+}
+
+/** What a flight draws, which another window can draw just as well. */
+export interface FlightDrawing {
+  id: number;
+  /** When it started, on `flightClock`. */
+  startedAt: number;
+  icons: FlyingIcon[];
+  /** How many items the pile stands for, shown on it when more than one. */
+  badge: { text: string; path: IconPath } | null;
+  landing: Point;
+  /** What the files land in, lit up as they arrive. */
+  target: Box | null;
+  /** A ring spreads where piles land, and files that land on a folder or a pane. */
+  ring: boolean;
+  firstLanding: number;
+  total: number;
+}
+
+/**
+ * What a window hands the flight overlay to draw: its flights, as they are drawn in it, and
+ * what the overlay needs to draw them in the same place and look.
+ */
+export interface OverlayDrawing {
+  /** Counts up with each drawing a window hands over; the overlay says which it shows. */
+  generation: number;
+  flights: { drawing: FlightDrawing; shifts: FlightShifts }[];
+  /** Where the window's content is on screen, in physical pixels, and how much it scales. */
+  window: { left: number; top: number; scale: number };
+  /** The window's theme: the custom properties on its document element, and its name. */
+  look: { rootStyle: string; theme: string | null };
+  systemIcons: boolean;
+  /** The system icons the flights show, by `iconCacheKey`, so they show at once. */
+  icons: Record<string, string | null>;
+}
+
+/** A part of the screen, in physical pixels. */
+export interface ScreenRegion {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** What the flight overlay is told of a window's drawing, and where the overlay is now. */
+export interface OverlayUpdate {
+  owner: string;
+  drawing: OverlayDrawing | null;
+  region: ScreenRegion | null;
+}
+
+/** What the flight overlay finds as its page loads. */
+export interface OverlayStart {
+  region: ScreenRegion | null;
+  drawings: { owner: string; drawing: OverlayDrawing }[];
+}
+
+/** How far each flight's ends have moved, as a window reports them once a frame. */
+export interface OverlayFollow {
+  owner: string;
+  shifts: Record<number, FlightShifts>;
+}
+
 export const MAX_FLIGHT_ICONS = 24;
 /** A file or two still makes a pile, of copies of their icons. */
 const MIN_PILE = 4;
@@ -350,6 +416,40 @@ export function planArrival({ source, landing, landingScale, delay, random }: Ar
     reveal: revealTime(path),
     total: path.delay + duration,
   };
+}
+
+/**
+ * How far an icon has come from the pane it left toward what it lands in, `elapsed` after its
+ * flight started: none while it pops out and hops, all once it is down, and in between eased as
+ * its arc is. A flight keeps to both ends by these shares should either move on the way.
+ */
+export function landingShare(path: IconPath, elapsed: number): number {
+  const leaves = path.delay + path.duration * PHASES.gathered;
+  const lands = path.delay + path.duration * PHASES.landed;
+  if (elapsed <= leaves) return 0;
+  if (elapsed >= lands) return 1;
+  return easeInOut((elapsed - leaves) / (lands - leaves));
+}
+
+/** How far both ends of a flight have moved since it was planned. */
+export interface FlightShifts {
+  from: Point;
+  to: Point;
+}
+
+export const STILL: FlightShifts = { from: { x: 0, y: 0 }, to: { x: 0, y: 0 } };
+
+/** Where an icon `share` of the way to landing is moved to, as both ends moved by `shifts`. */
+export function shiftAt({ from, to }: FlightShifts, share: number): Point {
+  return { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share };
+}
+
+/**
+ * Milliseconds on a clock every window reads alike, so a flight one window planned plays in step
+ * in another.
+ */
+export function flightClock(): number {
+  return performance.timeOrigin + performance.now();
 }
 
 /** A frame as a Web Animations keyframe; `size` is the icon's, to move its center. */

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -33,6 +33,7 @@ use crate::file_ops::{
     VersionCompareRequest,
 };
 use crate::file_preview::{FilePreviews, ReadRequest};
+use crate::flight_overlay::{FlightOverlay, OverlayStart, ScreenRegion};
 use crate::fonts::{self, FontFamily};
 use crate::import::{
     self, ImportOutcome, ImportRequest, ImportScan, ImportScans, ImportSource, SourceInfo,
@@ -1302,9 +1303,11 @@ pub fn window_set_corners(window: WebviewWindow, corners: WindowCorners) -> AppR
 pub async fn drag_preview_place(
     app: AppHandle,
     preview: State<'_, DragPreview>,
+    overlay: State<'_, FlightOverlay>,
     placement: PreviewPlacement,
 ) -> AppResult<()> {
-    preview.place(&app, placement).map_err(window_error)
+    preview.place(&app, placement).map_err(window_error)?;
+    overlay.raise(&app).map_err(window_error)
 }
 
 #[tauri::command]
@@ -1356,8 +1359,51 @@ pub async fn drag_preview_ready(
 pub async fn drag_preview_reveal(
     window: WebviewWindow,
     preview: State<'_, DragPreview>,
+    overlay: State<'_, FlightOverlay>,
 ) -> AppResult<()> {
-    preview.reveal(&window).map_err(window_error)
+    preview.reveal(&window).map_err(window_error)?;
+    overlay.raise(window.app_handle()).map_err(window_error)
+}
+
+#[tauri::command]
+pub fn flight_overlay_available(overlay: State<'_, FlightOverlay>) -> bool {
+    overlay.available()
+}
+
+#[tauri::command]
+pub async fn flight_overlay_prepare(
+    app: AppHandle,
+    overlay: State<'_, FlightOverlay>,
+) -> AppResult<()> {
+    overlay.prepare(&app).map_err(window_error)
+}
+
+/// Hands the calling window's flights to the overlay, or takes them back with `None`.
+#[tauri::command]
+pub async fn flight_overlay_update(
+    app: AppHandle,
+    window: WebviewWindow,
+    overlay: State<'_, FlightOverlay>,
+    drawing: Option<serde_json::Value>,
+    region: Option<ScreenRegion>,
+) -> AppResult<()> {
+    overlay
+        .update(&app, window.label(), drawing, region)
+        .map_err(window_error)
+}
+
+#[tauri::command]
+pub async fn flight_overlay_ready(overlay: State<'_, FlightOverlay>) -> AppResult<OverlayStart> {
+    Ok(overlay.ready())
+}
+
+#[tauri::command]
+pub async fn flight_overlay_reveal(
+    window: WebviewWindow,
+    overlay: State<'_, FlightOverlay>,
+    drawn: BTreeMap<String, u64>,
+) -> AppResult<()> {
+    overlay.reveal(&window, drawn).map_err(window_error)
 }
 
 /// Hands files dragged to the window's edge to the system's drag and drop, and answers once

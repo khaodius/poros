@@ -12,6 +12,7 @@ import {
   type DropTarget,
   type TabDrag,
 } from "../state/dragStore";
+import { useFlightStore } from "../state/fileFlight";
 import { useLayoutStore } from "../state/layoutStore";
 import { liftedLayers, liftedPane } from "../state/liftedPane";
 import { takeWindowDroppedOnDesktop, tornOutCorner, tornOutSize } from "../state/tabActions";
@@ -21,6 +22,8 @@ import { takeWindowDroppedOnDesktop, tornOutCorner, tornOutSize } from "../state
  * whole pixels at every scale Windows offers, so the pane sits on whole pixels in the preview.
  */
 const SHADOW_ROOM = 40;
+/** How often at most the pane is pictured again for rows that showed as their files landed. */
+const REPICTURE_MILLIS = 150;
 
 interface PreviewFrame {
   /** The top left corner of the pane, or of the room around it, in physical pixels. */
@@ -135,6 +138,7 @@ export function useDragPreviewOnDesktop(): void {
 
     let drag = 0;
     let pictured = false;
+    let picturedAt = 0;
     // This window leaves the tab out once the preview has drawn it, a frame later than the
     // preview came up, so the two overlap rather than leave a gap.
     const listening = onDragPreviewShown((shownDrag) => {
@@ -197,6 +201,7 @@ export function useDragPreviewOnDesktop(): void {
         const panel = document.querySelector<HTMLElement>(".dock > .tab-panel.is-floating");
         if (panel) {
           pictured = true;
+          picturedAt = performance.now();
           picture = takePanePicture(panel, drag);
         } else if (liftedLayers(frame.toward).content > 0) {
           // The pane is drawn floating from the next frame on; it shows once it can be pictured.
@@ -228,8 +233,31 @@ export function useDragPreviewOnDesktop(): void {
       send();
     });
 
+    // Rows show as their files land, in the preview too: once they have, the pane is pictured
+    // again, at most every so often.
+    let repictureTimer: number | null = null;
+    const repicture = () => {
+      repictureTimer = null;
+      if (!shown || !pictured || useDragStore.getState().payload?.kind !== "tab") return;
+      const panel = document.querySelector<HTMLElement>(".dock > .tab-panel.is-floating");
+      if (!panel) return;
+      picturedAt = performance.now();
+      picture = takePanePicture(panel, drag);
+      send();
+    };
+    const unsubscribeRows = useFlightStore.subscribe((state, previous) => {
+      if (state.arriving === previous.arriving || !shown || !pictured || repictureTimer !== null) {
+        return;
+      }
+      const wait = Math.max(0, REPICTURE_MILLIS - (performance.now() - picturedAt));
+      // A frame on, once the rows have rendered.
+      repictureTimer = window.setTimeout(() => requestAnimationFrame(repicture), wait);
+    });
+
     return () => {
       unsubscribe();
+      unsubscribeRows();
+      if (repictureTimer !== null) window.clearTimeout(repictureTimer);
       void listening.then((unlisten) => unlisten());
       if (shown) void dragPreview.hide().catch(() => undefined);
     };

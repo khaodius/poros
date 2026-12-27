@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "flight-overlay",
+  "description": "The see-through window flying files cross the desktop in",
+  "windows": ["flight-overlay"],
+  "permissions": ["core:event:default"]
+}

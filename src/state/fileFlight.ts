@@ -9,6 +9,7 @@ import { create } from "zustand";
 import { formatNumber } from "../i18n";
 import {
   boxCenter,
+  flightClock,
   intersects,
   MAX_FLIGHT_ICONS,
   pileOf,
@@ -16,7 +17,7 @@ import {
   planFlight,
   seededRandom,
   type Box,
-  type IconPath,
+  type FlightDrawing,
   type Point,
 } from "../lib/fileFlight";
 import { localSource, type PathStyle } from "../lib/fileSource";
@@ -29,25 +30,18 @@ import { listPanes, type PaneHandle } from "./paneRegistry";
 import { useSettingsStore } from "./settingsStore";
 import { iconCacheKey, requestSystemIcon } from "./systemIconStore";
 
-export interface FlyingIcon {
-  subject: IconSubject;
-  path: IconPath;
+/** Something on screen a flight keeps to should it move, and where it was when it was planned. */
+export interface FlightAnchor {
+  element: HTMLElement;
+  at: Point;
 }
 
-export interface Flight {
-  id: number;
-  icons: FlyingIcon[];
-  /** How many items the pile stands for, shown on it when more than one. */
-  badge: { text: string; path: IconPath } | null;
-  landing: Point;
-  /** What the files land in, lit up as they arrive. */
-  target: Box | null;
-  /** The row they land in, which the flight keeps to should it move, as rows listed above do. */
-  follow: HTMLElement | null;
-  /** A ring spreads where piles land, and files that land on a folder or a pane. */
-  ring: boolean;
-  firstLanding: number;
-  total: number;
+export interface Flight extends FlightDrawing {
+  /**
+   * The pane the files leave, and the row, pane or tab they land in. Rows move as rows listed
+   * above them push them down and as lists scroll, panes as they are dragged about.
+   */
+  anchors: { from: FlightAnchor | null; to: FlightAnchor | null };
   /** The rows of the files it brings, from `rowKeyOf`, which start to show at `reveal`. */
   reveals: string[];
   reveal: number;
@@ -57,9 +51,15 @@ interface FlightState {
   flights: Flight[];
   /** Rows of files still on their way to them, from `rowKeyOf`, hidden until they land. */
   arriving: ReadonlySet<string>;
+  /** Flights a window on the desktop draws, so this one leaves them out; see `flightOverlay`. */
+  onDesktop: ReadonlySet<number>;
 }
 
-export const useFlightStore = create<FlightState>(() => ({ flights: [], arriving: new Set() }));
+export const useFlightStore = create<FlightState>(() => ({
+  flights: [],
+  arriving: new Set(),
+  onDesktop: new Set(),
+}));
 
 /** The flying icons' size in pixels; the file lists' icons are scaled up to it. */
 export const FLIGHT_ICON_SIZE = 24;
@@ -85,9 +85,12 @@ const MAX_HELD_ROWS = 2000;
 let nextFlightId = 1;
 
 export function endFlight(id: number): void {
-  useFlightStore.setState(({ flights }) => ({
-    flights: flights.filter((flight) => flight.id !== id),
-  }));
+  useFlightStore.setState(({ flights, onDesktop }) => {
+    if (!onDesktop.has(id)) return { flights: flights.filter((flight) => flight.id !== id) };
+    const left = new Set(onDesktop);
+    left.delete(id);
+    return { flights: flights.filter((flight) => flight.id !== id), onDesktop: left };
+  });
 }
 
 export function prefersLessMotion(): boolean {
@@ -106,6 +109,13 @@ function flying(): boolean {
 function boxOf(element: Element): Box {
   const { left, top, width, height } = element.getBoundingClientRect();
   return { left, top, width, height };
+}
+
+/** Notes where `element` is now, for a flight to keep to it. */
+function anchorAt(element: HTMLElement | null): FlightAnchor | null {
+  if (!element) return null;
+  const { left, top } = element.getBoundingClientRect();
+  return { element, at: { x: left, y: top } };
 }
 
 function paneElement(tabId: string): HTMLElement | null {
@@ -233,8 +243,8 @@ function listedAnywhere(side: FileSide, path: string): boolean {
 interface Destination {
   landing: Point;
   target: Box;
-  /** The row landed in, should it move while the files are on their way. */
-  row: HTMLElement | null;
+  /** The row, pane or tab landed in, should it move while the files are on their way. */
+  anchor: HTMLElement;
   /** The size of the icon there next to a flying one. */
   landingScale: number;
   ring: boolean;
@@ -266,7 +276,7 @@ function destinationOf(target: Target, waited: boolean): Destination | "wait" | 
       return {
         landing: boxCenter(spot.icon),
         target: spot.row,
-        row: spot.element,
+        anchor: spot.element,
         landingScale: spot.icon.width / FLIGHT_ICON_SIZE,
         ring: !spot.own,
       };
@@ -281,14 +291,14 @@ function destinationOf(target: Target, waited: boolean): Destination | "wait" | 
       target.dropPoint && contains(list, target.dropPoint)
         ? target.dropPoint
         : boxCenter(list, 0.45);
-    return { landing, target: list, row: null, landingScale: 0.5, ring: true };
+    return { landing, target: list, anchor: element, landingScale: 0.5, ring: true };
   }
   const tab = target.tabId ? tabButton(target.tabId) : null;
   return tab
     ? {
         landing: boxCenter(boxOf(tab)),
         target: boxOf(tab),
-        row: null,
+        anchor: tab,
         landingScale: 0.5,
         ring: true,
       }
@@ -303,9 +313,16 @@ interface Origin extends FileSide {
   point?: Point;
 }
 
+interface Departure {
+  point: Point;
+  /** The pane or tab left, should it move while the files are on their way. */
+  anchor: HTMLElement | null;
+}
+
 /** Where a file leaves from: its row, or that of the folder it was in, else the pane it left. */
-function originOf(origin: Origin): Point | null {
-  if (origin.point) return origin.point;
+function originOf(origin: Origin): Departure | null {
+  const sent = origin.tabId ? paneElement(origin.tabId) : null;
+  if (origin.point) return { point: origin.point, anchor: sent };
   const style = pathStyle(origin);
   const panes = panesOn(origin, origin.tabId);
   for (const pane of panes) {
@@ -313,27 +330,27 @@ function originOf(origin: Origin): Point | null {
     const shown = pane.path();
     if (!element || !shown || !isWithin(origin.path, shown, style)) continue;
     const spot = rowFor(element, origin.path, style);
-    if (spot) return boxCenter(spot.icon);
+    if (spot) return { point: boxCenter(spot.icon), anchor: element };
   }
-  const sent = origin.tabId ? paneElement(origin.tabId) : null;
-  if (sent) return boxCenter(listBox(sent), 0.4);
+  if (sent) return { point: boxCenter(listBox(sent), 0.4), anchor: sent };
   const tab = origin.tabId ? tabButton(origin.tabId) : null;
-  if (tab) return boxCenter(boxOf(tab));
+  if (tab) return { point: boxCenter(boxOf(tab)), anchor: tab };
   for (const pane of panes) {
     const element = paneElement(pane.tabId);
-    if (element) return boxCenter(listBox(element), 0.4);
+    if (element) return { point: boxCenter(listBox(element), 0.4), anchor: element };
   }
   return null;
 }
 
 /** Starts the flight, unless too many are under way; the rows it brings show either way. */
-function addFlight(flight: Omit<Flight, "id">): void {
+function addFlight(flight: Omit<Flight, "id" | "startedAt">): void {
   const { flights } = useFlightStore.getState();
   if (flights.length >= MAX_FLIGHTS) {
     revealRows(flight.reveals);
     return;
   }
-  useFlightStore.setState({ flights: [...flights, { id: nextFlightId++, ...flight }] });
+  const started = { id: nextFlightId++, startedAt: flightClock(), ...flight };
+  useFlightStore.setState({ flights: [...flights, started] });
 }
 
 function randomFor(): () => number {
@@ -356,7 +373,7 @@ export function playFlight(
     badge: entries.length > 1 ? { text: formatNumber(entries.length), path: plan.badge } : null,
     landing,
     target,
-    follow: null,
+    anchors: { from: null, to: null },
     ring: true,
     firstLanding: plan.firstLanding,
     total: plan.total,
@@ -376,7 +393,7 @@ interface Arrival {
 
 interface ReadyArrival {
   subject: IconSubject;
-  from: Point;
+  from: Departure;
   destination: Destination;
   row: string | null;
 }
@@ -442,9 +459,13 @@ function pump(): void {
   if (waiting.length > 0) pumpTimer = window.setTimeout(pump, PUMP_MILLIS);
 }
 
+function anchorsOf(from: Departure, destination: Destination): Flight["anchors"] {
+  return { from: anchorAt(from.anchor), to: anchorAt(destination.anchor) };
+}
+
 function launchOne({ subject, from, destination, row }: ReadyArrival, delay: number): void {
   const plan = planArrival({
-    source: from,
+    source: from.point,
     landing: destination.landing,
     landingScale: destination.landingScale,
     delay,
@@ -455,7 +476,7 @@ function launchOne({ subject, from, destination, row }: ReadyArrival, delay: num
     badge: null,
     landing: destination.landing,
     target: destination.target,
-    follow: destination.row,
+    anchors: anchorsOf(from, destination),
     ring: destination.ring,
     firstLanding: plan.firstLanding,
     total: plan.total,
@@ -487,15 +508,15 @@ function launch(ready: ReadyArrival[]): void {
       continue;
     }
     const subjects = pileOf(group.map((arrival) => arrival.subject));
-    const sources = group.slice(0, MAX_FLIGHT_ICONS).map((arrival) => arrival.from);
-    const { landing, target, row } = first.destination;
+    const sources = group.slice(0, MAX_FLIGHT_ICONS).map((arrival) => arrival.from.point);
+    const { landing, target } = first.destination;
     const plan = planFlight({ sources, landing, count: subjects.length, random: randomFor() });
     addFlight({
       icons: subjects.map((subject, index) => ({ subject, path: plan.icons[index] })),
       badge: { text: formatNumber(group.length), path: plan.badge },
       landing,
       target,
-      follow: row,
+      anchors: anchorsOf(first.from, first.destination),
       ring: true,
       firstLanding: plan.firstLanding,
       total: plan.total,

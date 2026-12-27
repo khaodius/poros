@@ -362,7 +362,7 @@ pub fn can_see_through_windows() -> bool {
 /// Keeps Windows 11 from rounding a window's corners and drawing a border around it, which it
 /// does for some frameless windows.
 #[cfg(windows)]
-fn undecorate(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn undecorate(window: &WebviewWindow) -> tauri::Result<()> {
     use windows_sys::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
     };
@@ -382,7 +382,7 @@ fn undecorate(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn undecorate(_window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn undecorate(_window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
@@ -398,31 +398,32 @@ pub fn can_place_windows() -> bool {
     true
 }
 
-/// Shows the preview above every other window without taking focus from the window the tab is
-/// dragged from, which would end the drag. The preview is opened once and only hidden between
-/// drags, and showing a window leaves it where it was among the others: windows put on top in the
-/// meantime, and anything that took its always on top away, would cover it. So it is put on top
-/// each time it shows. Windows activates a window it shows unless asked not to.
+/// Shows a window kept on top, such as the preview, above every other window without taking focus
+/// from the window the tab is dragged from, which would end the drag. The preview is opened once
+/// and only hidden between drags, and showing a window leaves it where it was among the others:
+/// windows put on top in the meantime, and anything that took its always on top away, would cover
+/// it. So it is put on top each time it shows. Windows activates a window it shows unless asked
+/// not to.
 #[cfg(windows)]
-fn show_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn show_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
     use windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
     set_topmost(window, SWP_SHOWWINDOW)
 }
 
 #[cfg(not(windows))]
-fn show_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn show_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
     window.set_always_on_top(true)?;
     window.show()
 }
 
-/// Puts the preview back on top of every other window, without focus.
+/// Puts a window kept on top, such as the preview, back above every other window, without focus.
 #[cfg(windows)]
-fn raise_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn raise_without_focus(window: &WebviewWindow) -> tauri::Result<()> {
     set_topmost(window, 0)
 }
 
 #[cfg(not(windows))]
-fn raise_without_focus(_window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn raise_without_focus(_window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
@@ -442,9 +443,9 @@ fn set_topmost(
     Ok(())
 }
 
-/// Hides the preview the same way it was shown.
+/// Hides a window shown with [`show_without_focus`] the same way it was shown.
 #[cfg(windows)]
-fn hide_window(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn hide_window(window: &WebviewWindow) -> tauri::Result<()> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE};
     let hwnd = window.hwnd()?;
     unsafe { ShowWindowAsync(hwnd.0, SW_HIDE) };
@@ -452,6 +453,6 @@ fn hide_window(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn hide_window(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn hide_window(window: &WebviewWindow) -> tauri::Result<()> {
     window.hide()
 }
