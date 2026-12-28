@@ -3,6 +3,28 @@
 Installers for every version are attached to its
 [release](https://github.com/khaodius/poros/releases), with SHA-256 checksums.
 
+## 0.8.3 - 2026-12-28
+
+- **Open protected folders and transfer protected files with sudo.** When an SFTP server refuses
+  the account a folder or a transfer, Poros asks for the account's sudo password, as `sudo` does in
+  a terminal. Once sudo accepts it, whatever the account is refused on that server is tried again
+  as root until the session disconnects or you stop using sudo, and everything the account may do
+  itself is still done as the account, so the files it writes keep their owner. Going into a
+  refused folder asks each time, and a refused folder offers Open with sudo. Refused transfers are
+  gathered into one question per server and go again once sudo is in use, and a failed one offers
+  Retry with sudo in its menu. A sudo chip beside the path bar shows that sudo is in use, and a
+  click on it stops it. sudo checks the password every time a root channel opens, and Poros never
+  writes it to disk. Accounts limited to SFTP, servers without `sudo` or `sftp-server`, and
+  accounts sudo refuses each say why. Rsync, folder sync, server commands, searching with the
+  server's own `find`, extracting archives and the terminal still run as the account, and FTP,
+  cloud storage and vaults have no sudo.
+- **Flying files keep to a pane you drag by its tab.** Each file icon moves with the pane it
+  leaves until it sets off and lands on its row where that row is now, instead of trailing behind
+  it. With the pane dragged out past the window's edge, the files fly on across the desktop and
+  land on it there, on Windows and on Linux desktops that can show see-through windows. On Wayland
+  they stay inside the window as before. The dragged pane's picture shows the rows of files that
+  land in it.
+
 ## 0.8.1 - 2026-12-07
 
 - **Transfers with many workers no longer fail files when a connection drops.** A server that
