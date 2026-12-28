@@ -7,6 +7,7 @@ use russh::client::Msg;
 use russh::Channel;
 use serde::Serialize;
 use tokio::sync::RwLock;
+use zeroize::Zeroizing;
 
 use crate::cloud;
 use crate::connections::SecretScope;
@@ -15,7 +16,7 @@ use crate::error::{AppError, AppResult, ErrorKind};
 use crate::events::{Events, LogLevel};
 use crate::ftp::FtpFs;
 use crate::protocol::{self, Protocol, RemoteFileSystem};
-use crate::sftp::RemoteFs;
+use crate::sftp::{RemoteFs, SudoAccess};
 use crate::share::{self, ShareCapabilities};
 use crate::ssh::known_hosts::KnownHosts;
 use crate::ssh::{self, ConnectProfile, HostKeyApproval, SshHandle};
@@ -46,6 +47,9 @@ pub struct Session {
     info: SessionInfo,
     link: Link,
     pub opened_at: Instant,
+    /// The sudo password the user gave for the server, shared with every connection opened for
+    /// this session and with the session a reconnect opens.
+    pub sudo: SudoAccess,
 }
 
 enum Link {
@@ -80,8 +84,12 @@ impl Session {
         }
     }
 
-    pub fn info(&self) -> &SessionInfo {
-        &self.info
+    /// The session's details, with whether sudo is in use as it is now.
+    pub fn info(&self) -> SessionInfo {
+        SessionInfo {
+            sudo: self.sudo.is_granted(),
+            ..self.info.clone()
+        }
     }
 
     /// The unlocked vault this session shows, if it is a vault's.
@@ -112,7 +120,7 @@ impl Session {
     /// when the server refuses extra connections.
     pub async fn open_channel(&self) -> AppResult<RemoteFs> {
         match &self.link {
-            Link::Ssh { handle, .. } => open_sftp(handle).await,
+            Link::Ssh { handle, .. } => open_sftp(handle, &self.sudo).await,
             Link::Direct(_) | Link::Vault { .. } => Err(self.needs_ssh()),
         }
     }
@@ -162,6 +170,7 @@ impl Session {
             profile: self.profile.clone(),
             host_key_fingerprint: self.host_key_fingerprint.clone(),
             vault_root: self.vault().map(|vault| vault.root().to_string()),
+            sudo: self.sudo.clone(),
         }
     }
 }
@@ -178,11 +187,17 @@ pub struct RemoteTarget {
     host_key_fingerprint: String,
     /// The vault's folder, for the session of an unlocked vault.
     vault_root: Option<String>,
+    sudo: SudoAccess,
 }
 
 impl RemoteTarget {
     pub fn protocol(&self) -> Protocol {
         self.protocol
+    }
+
+    /// The session's sudo password, for the SFTP channels of connections the target opens.
+    pub fn sudo(&self) -> &SudoAccess {
+        &self.sudo
     }
 
     /// A connection of its own that accepts the same host key the session did, logging nothing
@@ -234,6 +249,9 @@ pub struct SessionInfo {
     /// Listings give times only to the minute, or to the day, as FTP's `LIST` does.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub coarse_times: bool,
+    /// Requests the account is refused go again as root, with the sudo password the user gave.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sudo: bool,
 }
 
 /// An unlocked Cryptomator vault, as its session describes it. Mirrored in `src/lib/types.ts`.
@@ -331,8 +349,19 @@ impl SessionManager {
         approval: Option<HostKeyApproval>,
         owner: &str,
     ) -> AppResult<SessionInfo> {
+        self.connect_with(profile, approval, owner, SudoAccess::default())
+            .await
+    }
+
+    async fn connect_with(
+        &self,
+        profile: ConnectProfile,
+        approval: Option<HostKeyApproval>,
+        owner: &str,
+        sudo: SudoAccess,
+    ) -> AppResult<SessionInfo> {
         let id = uuid::Uuid::new_v4().to_string();
-        let result = self.open(&id, profile, approval, owner).await;
+        let result = self.open(&id, profile, approval, owner, sudo).await;
         if let Err(error) = &result {
             let level = match error.kind {
                 ErrorKind::HostKeyUnknown | ErrorKind::PassphraseRequired => LogLevel::Warn,
@@ -366,8 +395,14 @@ impl SessionManager {
                 HostKeyApproval::for_server(&previous.profile, &previous.host_key_fingerprint)
             })
         });
+        // The new connection goes on using the sudo password given for the old one.
         let info = self
-            .connect(previous.profile.clone(), approval, owner)
+            .connect_with(
+                previous.profile.clone(),
+                approval,
+                owner,
+                previous.sudo.clone(),
+            )
             .await?;
         self.move_vaults(id, &info.id).await;
         if self.lost.write().await.remove(id).is_some() {
@@ -495,6 +530,7 @@ impl SessionManager {
         profile: ConnectProfile,
         approval: Option<HostKeyApproval>,
         owner: &str,
+        sudo: SudoAccess,
     ) -> AppResult<SessionInfo> {
         let (link, host_key_fingerprint) = match profile.protocol {
             Protocol::Cryptomator => return Err(crate::cryptomator::not_a_connection()),
@@ -503,7 +539,7 @@ impl SessionManager {
                     handle,
                     host_key_fingerprint,
                 } = ssh::connect(id, &profile, &self.known_hosts, approval, &self.events).await?;
-                let fs = match open_sftp(&handle).await {
+                let fs = match open_sftp(&handle, &sudo).await {
                     Ok(fs) => fs,
                     Err(error) => {
                         ssh::disconnect(&handle).await;
@@ -536,7 +572,7 @@ impl SessionManager {
                 (Link::Direct(files), fingerprint)
             }
         };
-        self.add(id, profile, link, host_key_fingerprint, owner)
+        self.add(id, profile, link, host_key_fingerprint, owner, sudo)
             .await
     }
 
@@ -548,6 +584,7 @@ impl SessionManager {
         link: Link,
         host_key_fingerprint: String,
         owner: &str,
+        sudo: SudoAccess,
     ) -> AppResult<SessionInfo> {
         let files = match &link {
             Link::Ssh { fs, .. } => fs.clone() as Arc<dyn RemoteFileSystem>,
@@ -588,6 +625,7 @@ impl SessionManager {
             vault: None,
             sharing: share::capabilities(files.as_ref()),
             coarse_times: files.coarse_times(),
+            sudo: sudo.is_granted(),
         };
         let session = Arc::new(Session {
             id: id.to_string(),
@@ -597,6 +635,7 @@ impl SessionManager {
             info: info.clone(),
             link,
             opened_at: Instant::now(),
+            sudo,
         });
         self.sessions.write().await.insert(id.to_string(), session);
         Ok(info)
@@ -735,7 +774,7 @@ impl SessionManager {
                 *vault_session.owner.lock().unwrap() = owner.to_string();
             }
         }
-        Ok(session.info.clone())
+        Ok(session.info())
     }
 
     /// Closes a session. The vaults unlocked on a server are locked with it, and a vault's own
@@ -764,6 +803,51 @@ impl SessionManager {
             if session.vault().is_none() {
                 self.events.log(LogLevel::Info, Some(id), "Disconnected");
             }
+        }
+        Ok(())
+    }
+
+    /// Checks the sudo password for a server's session by having sudo start a root channel with
+    /// it. From then on, what the account is refused on that server, from browsing or transfers,
+    /// is asked again as root, until [`revoke_sudo`](Self::revoke_sudo) or the session closes.
+    pub async fn grant_sudo(&self, id: &str, password: Zeroizing<String>) -> AppResult<()> {
+        let session = self.get(id).await?;
+        if session.vault().is_some() {
+            return Err(AppError::unsupported(
+                "sudo opens the server's own files, not those of a vault",
+            ));
+        }
+        match session.sftp()?.elevate(password).await {
+            Ok(()) => {
+                self.events.log(
+                    LogLevel::Info,
+                    Some(id),
+                    format!(
+                        "Using sudo: what {} is refused now goes again as root",
+                        session.profile.username
+                    ),
+                );
+                Ok(())
+            }
+            Err(error) => {
+                self.events
+                    .log(LogLevel::Warn, Some(id), format!("sudo: {}", error.message));
+                Err(error)
+            }
+        }
+    }
+
+    /// Stops using the sudo password given for a session, and closes its root channels.
+    pub async fn revoke_sudo(&self, id: &str) -> AppResult<()> {
+        let session = match self.sessions.read().await.get(id) {
+            Some(session) => Some(session.clone()),
+            None => self.lost.read().await.get(id).cloned(),
+        }
+        .ok_or_else(AppError::session_not_found)?;
+        if session.sudo.is_granted() {
+            session.sudo.revoke();
+            self.events
+                .log(LogLevel::Info, Some(id), "Stopped using sudo");
         }
         Ok(())
     }
@@ -802,9 +886,16 @@ impl SessionManager {
         files: Arc<dyn RemoteFileSystem>,
     ) -> SessionInfo {
         let id = uuid::Uuid::new_v4().to_string();
-        self.add(&id, profile, Link::Direct(files), String::new(), "test")
-            .await
-            .unwrap()
+        self.add(
+            &id,
+            profile,
+            Link::Direct(files),
+            String::new(),
+            "test",
+            SudoAccess::default(),
+        )
+        .await
+        .unwrap()
     }
 }
 
@@ -855,6 +946,7 @@ fn vault_session_of(id: &str, server: &Session, files: Arc<VaultFs>, owner: &str
         // The server holds a vault's files encrypted, so a link to one would be unreadable.
         sharing: None,
         coarse_times: files.coarse_times(),
+        sudo: false,
     };
     Session {
         id: id.to_string(),
@@ -867,12 +959,18 @@ fn vault_session_of(id: &str, server: &Session, files: Arc<VaultFs>, owner: &str
             server_session: server.id.clone(),
         },
         opened_at: Instant::now(),
+        // A vault's files are reached through its server's connections.
+        sudo: server.sudo.clone(),
     }
 }
 
-pub async fn open_sftp(handle: &SshHandle) -> AppResult<RemoteFs> {
+/// An SFTP channel on `handle`'s connection, whose refused requests go to root once `sudo`
+/// holds the session's password.
+pub async fn open_sftp(handle: &SshHandle, sudo: &SudoAccess) -> AppResult<RemoteFs> {
     let channel = handle.channel_open_session().await?;
-    RemoteFs::open(channel).await
+    Ok(RemoteFs::open(channel)
+        .await?
+        .allow_sudo(sudo.clone(), handle.opener()))
 }
 
 #[cfg(test)]
@@ -989,12 +1087,14 @@ mod tests {
                 vault: None,
                 coarse_times: NoFiles.coarse_times(),
                 sharing: None,
+                sudo: false,
             },
             profile,
             host_key_fingerprint: host_key.to_string(),
             owner: Mutex::new("main".into()),
             link: Link::Direct(Arc::new(NoFiles)),
             opened_at: Instant::now(),
+            sudo: SudoAccess::default(),
         }
     }
 

@@ -18,6 +18,7 @@ use russh_sftp::extensions;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult, ErrorKind};
 use crate::model::{kind_from_mode, DirListing, EntryKind, FileEntry, LinkTarget};
@@ -26,11 +27,15 @@ use crate::protocol::{
     self, Capabilities, Protocol, ReadStream, RemoteFileSystem, WriteRequest, WriteStream,
 };
 use crate::remote_path;
+use crate::ssh::ChannelOpener;
 use crate::stall::Activity;
 
+mod elevated;
 mod ops;
 mod stall;
 
+use elevated::Requests;
+pub use elevated::SudoAccess;
 pub use ops::EntryStat;
 use stall::{ChannelEnd, StallGuardedSession, TrackedStream};
 
@@ -66,7 +71,7 @@ const POSIX_RENAME: &str = "posix-rename@openssh.com";
 const MAX_REPLY_BYTES: u32 = 1024 * 1024;
 
 pub struct RemoteFs {
-    raw: StallGuardedSession,
+    raw: Requests,
     pub home: String,
     /// Largest read and write payloads the server accepts (`limits@openssh.com`).
     read_limit: Option<u32>,
@@ -131,7 +136,10 @@ impl RemoteFs {
                 raw.set_limits(limits);
             }
         }
-        let home = canonicalize(&raw, ".").await?;
+        // Asked of the channel itself: a root channel is opened through this, and asking
+        // through `Requests` would make opening one wait on opening another.
+        let home = only_name(raw.realpath(".").await?)?;
+        let raw = Requests::new(raw);
         let clamp = |limit: Option<u64>| limit.map(|bytes| bytes.min(u64::from(u32::MAX)) as u32);
         Ok(Self {
             raw,
@@ -142,6 +150,20 @@ impl RemoteFs {
             fsync,
             copy_data,
         })
+    }
+
+    /// Lets requests the account is refused for lack of permission go again as root, through a
+    /// channel sudo starts on `opener`'s connection, once `access` holds the session's sudo
+    /// password.
+    pub fn allow_sudo(mut self, access: SudoAccess, opener: ChannelOpener) -> Self {
+        self.raw.allow_sudo(access, opener);
+        self
+    }
+
+    /// Checks `password` by having sudo start a root channel with it, and lets every connection
+    /// that shares this one's [`SudoAccess`] use it from then on.
+    pub async fn elevate(&self, password: Zeroizing<String>) -> AppResult<()> {
+        self.raw.elevate(password).await
     }
 
     /// Whether the server can flush a file to its disk (`fsync@openssh.com`).
@@ -473,7 +495,7 @@ impl RemoteFs {
     }
 
     pub async fn close_handle(&self, handle: String) -> AppResult<()> {
-        self.raw.close(handle).await?;
+        self.raw.close(&handle).await?;
         Ok(())
     }
 
@@ -491,8 +513,12 @@ impl RemoteFs {
             Opened::ForReading => (false, STALL_TIMEOUT),
             Opened::ForWriting { sync } => (sync && self.fsync, FLUSH_TIMEOUT),
         };
-        let handle = handle.as_str();
-        let replies = self.raw.patiently(limit, |session| async move {
+        let (root, handle) = match self.raw.route(&handle) {
+            Ok(routed) => routed,
+            Err(error) => return (None, Err(error.into())),
+        };
+        let channel = root.as_ref().map_or(&self.raw.own, |root| &root.raw.own);
+        let replies = channel.patiently(limit, |session| async move {
             let synced = async {
                 if fsync {
                     session.fsync(handle).await.map(|_| ())
@@ -640,7 +666,7 @@ impl RemoteFs {
                 Err(error) => break Err(AppError::from(error)),
             }
         };
-        let _ = self.raw.close(handle).await;
+        let _ = self.raw.close(&handle).await;
         result.map(|_| out)
     }
 
@@ -873,8 +899,11 @@ impl WriteStream for SftpWriter {
     }
 }
 
-async fn canonicalize(raw: &StallGuardedSession, path: &str) -> AppResult<String> {
-    let name = raw.realpath(path).await?;
+async fn canonicalize(raw: &Requests, path: &str) -> AppResult<String> {
+    only_name(raw.realpath(path).await?)
+}
+
+fn only_name(name: russh_sftp::protocol::Name) -> AppResult<String> {
     name.files
         .into_iter()
         .next()

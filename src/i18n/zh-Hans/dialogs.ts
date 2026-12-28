@@ -67,6 +67,19 @@ export const dialogs = {
   },
   permissionOfClass: "{who}{permission}",
 
+  // components/SudoDialog
+  useSudoOn: "在 {label} 上使用 sudo",
+  sudoFolderRefused: "{username} 无权打开 {path}。",
+  sudoTransfersRefused: {
+    other: "服务器拒绝了 {username} 的 {count} 个传输。",
+  },
+  sudoWhileInUse:
+    "像在终端中一样输入 sudo 密码。在断开连接或停止使用 sudo 之前，此服务器拒绝 {username} 的操作都会以 root 身份重试。其他操作仍以 {username} 身份进行。",
+  sudoPasswordFor: "{username} 的 sudo 密码",
+  sudoWrongPassword: "sudo 未接受该密码。请重试。",
+  sudoUnavailable: "此处无法使用 sudo：{reason}",
+  useSudo: "使用 sudo",
+
   // lib/deletion
   deletedCount: { other: "已删除 {count} 项" },
   countingToDelete: "正在统计要删除的内容...",

@@ -202,7 +202,7 @@ impl FileQueue {
             .remote
             .connect(&sessions.known_hosts, "editing")
             .await?;
-        let stat = match session::open_sftp(&handle).await {
+        let stat = match session::open_sftp(&handle, route.remote.sudo()).await {
             Ok(fs) => {
                 let stat = fs.stat(path).await;
                 fs.close();
@@ -224,6 +224,7 @@ mod tests {
     use crate::protocol::Protocol;
     use crate::session::SessionManager;
     use crate::settings::TransferSettings;
+    use crate::sftp::SudoAccess;
     use crate::ssh::{AuthMethod, Route};
     use crate::transfer::{Direction, ExistsAction, Login};
 
@@ -253,6 +254,7 @@ mod tests {
             browsing_session: session_id.into(),
             browsing_files: None,
             vault: None,
+            sudo: SudoAccess::default(),
         };
         Arc::new(SessionTarget::new(session_id.into(), login, false))
     }

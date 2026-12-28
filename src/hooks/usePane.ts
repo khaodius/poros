@@ -60,6 +60,29 @@ function filesOf(source: FileSource): string {
 const NO_PATHS: ReadonlySet<string> = new Set();
 const NO_ENTRIES: readonly FileEntry[] = [];
 
+type Elevate = (path: string, navigation: boolean) => Promise<boolean>;
+
+/**
+ * Lists `path`, and when the server refuses it to the account and `elevate` gets sudo into use,
+ * lists it again.
+ */
+async function listAllowing(
+  source: FileSource,
+  path: string,
+  navigation: boolean,
+  elevate: { current: Elevate | undefined } | null,
+): Promise<DirListing> {
+  try {
+    return await source.list(path);
+  } catch (caught) {
+    const asked = elevate?.current;
+    if (!asked || !toAppError(caught).sudoMayHelp || !(await asked(path, navigation))) {
+      throw caught;
+    }
+    return source.list(path);
+  }
+}
+
 /**
  * Another source that shows a folder in place of the pane's own, as an unlocked vault does for
  * the paths inside it, or its server for those outside.
@@ -207,6 +230,12 @@ export interface PaneOptions {
    */
   heldPaths?: ReadonlySet<string>;
   /**
+   * Asked when the server refuses the account a folder that sudo may open, as a terminal asks
+   * for the sudo password: true once the folder can be asked for again. `navigation` is set
+   * where the user went to the folder, rather than its listing being refreshed.
+   */
+  elevate?: Elevate;
+  /**
    * Entries from elsewhere, such as search results, shown with sorting, filtering and selection
    * as a listing is while the pane is at the step `showResults` made. Their `path` is the folder
    * they were found in, and they have no parent. They are never remembered as a folder's listing.
@@ -227,6 +256,7 @@ export function usePane(
     listings,
     heldPaths = NO_PATHS,
     results = null,
+    elevate,
   }: PaneOptions = {},
 ): PaneController {
   const [listing, setListing] = useState<DirListing | null>(null);
@@ -271,12 +301,14 @@ export function usePane(
   // steps on from there.
   const travelIndex = useRef<number | null>(null);
   const handoverRef = useRef(handover);
+  const elevateRef = useRef(elevate);
   const heldRef = useRef(heldPaths);
   // Read by each load as it starts, so that turning remembered listings on or off does not
   // open the pane's first folder again.
   const listingsRef = useRef(listings);
   useLayoutEffect(() => {
     handoverRef.current = handover;
+    elevateRef.current = elevate;
     heldRef.current = heldPaths;
     listingsRef.current = listings;
   });
@@ -480,7 +512,13 @@ export function usePane(
             started.shown = true;
           }
           noteAnswer = listings?.asking(lister, target, self.current);
-          const next = await lister.list(target);
+          // Another source a handover lists with has a server, and a password, of its own.
+          const next = await listAllowing(
+            lister,
+            target,
+            mode !== "replace",
+            lister === source ? elevateRef : null,
+          );
           noteAnswer?.(next);
           noteAnswer = undefined;
           if (remembered) {

@@ -50,6 +50,7 @@ import {
   Search,
   ShieldCheck,
   ShieldPlus,
+  ShieldUser,
   SquareTerminal,
   Trash2,
   TriangleAlert,
@@ -122,6 +123,7 @@ import {
 import { paneListings } from "../state/listings";
 import { useSearchStore } from "../state/searchStore";
 import { useSessionStore } from "../state/sessionStore";
+import { askForSudo, stopSudo, useSudoPrompt } from "../state/sudoPrompt";
 import {
   previewSettingsSection,
   saveSettingsSection,
@@ -345,6 +347,15 @@ export function FilePane({
         : null,
     [resultsRoot, resultEntries],
   );
+  // A server that refuses the account a folder asks for the sudo password, as a terminal does,
+  // each time the user goes to one, and on a refresh unless the question was dismissed.
+  const elevate = useCallback(
+    (path: string, navigation: boolean) =>
+      sessionId
+        ? askForSudo(sessionId, { kind: "folder", path }, navigation)
+        : Promise.resolve(false),
+    [sessionId],
+  );
   const pane = usePane(source, {
     showHiddenByDefault,
     initialSort: useSettingsStore.getState().settings.interface.sort,
@@ -357,6 +368,7 @@ export function FilePane({
     // This computer's folders list at once, so only a server's are remembered.
     listings: sessionId && cachedListings ? paneListings : undefined,
     heldPaths,
+    elevate,
   });
   useListingPrefetch(pane, sessionId, visible);
   /** The pane shows search results in place of the folder. */
@@ -403,12 +415,35 @@ export function FilePane({
   const vault = useSessionStore((state) =>
     sessionId ? state.sessions[sessionId]?.info.vault : undefined,
   );
+  /** What the account is refused on the server is done as root. */
+  const sudo = useSessionStore((state) =>
+    sessionId ? Boolean(state.sessions[sessionId]?.info.sudo) : false,
+  );
+  const username = useSessionStore((state) =>
+    sessionId ? state.sessions[sessionId]?.info.username : undefined,
+  );
+  const sudoUnavailable = useSudoPrompt((state) =>
+    sessionId ? state.unavailable[sessionId] : undefined,
+  );
   const where = source.kind === "remote" ? "remote" : "local";
   // Moving, copying and comparing in place, and Properties, run over SFTP, which reaches a
   // vault's encrypted files only.
   const overSftp = protocol === "sftp";
   const worksHere = source.kind === "local" || overSftp;
   const needsSftp = vault ? t("pane.notInAVault") : t("pane.sftpOnly");
+  /** The folder the server refused the account, which sudo may open. */
+  const refusedPath = pane.error?.sudoMayHelp ? (pane.error.path ?? pane.failedPath) : null;
+  const openWithSudo =
+    sessionId && overSftp && refusedPath && !sudo && !sudoUnavailable
+      ? () =>
+          void askForSudo(sessionId, { kind: "folder", path: refusedPath }, true).then(
+            (granted) => {
+              if (!granted) return;
+              if (pane.failedPath) void pane.refresh();
+              else void pane.navigate(refusedPath);
+            },
+          )
+      : null;
   const paneRef = useRef(pane);
   useLayoutEffect(() => {
     paneRef.current = pane;
@@ -1620,6 +1655,21 @@ export function FilePane({
             {t("pane.encrypted")}
           </span>
         )}
+        {sudo && sessionId && (
+          <button
+            type="button"
+            className="sudo-chip"
+            title={t("pane.sudoInUse", { username: username ?? "" })}
+            onClick={() =>
+              void stopSudo(sessionId).catch((caught) =>
+                showToast("error", toAppError(caught).message),
+              )
+            }
+          >
+            <ShieldUser size={13} />
+            {t("pane.sudo")}
+          </button>
+        )}
         <PathBar
           path={pane.listing?.path ?? pane.failedPath}
           pathStyle={source.pathStyle}
@@ -1806,6 +1856,17 @@ export function FilePane({
               </p>
               <p className="pane-empty-detail">{pane.error.message}</p>
               <div className="pane-empty-actions">
+                {openWithSudo && (
+                  <button
+                    type="button"
+                    className="button button-primary"
+                    disabled={pane.loading}
+                    onClick={openWithSudo}
+                  >
+                    <ShieldUser size={14} />
+                    {t("pane.openWithSudo")}
+                  </button>
+                )}
                 {pane.failedPath && (
                   <button
                     type="button"

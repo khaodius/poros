@@ -88,6 +88,11 @@
   a file on a server, in a vault too, is uploaded each time that program saves it, with a question
   when the server's copy changed meanwhile. Files that run are never handed to the system's default
   program.
+- **sudo, as in a terminal**: when an SFTP server refuses the account a folder or a transfer, Poros
+  asks for the account's sudo password. Once sudo accepts it, whatever the account is refused on
+  that server is tried again as root, from browsing, transfers, the editor, copying, deleting and
+  Properties, until you disconnect or click the sudo chip in the pane. Everything else stays the
+  account's own, and the password is never written to disk. See [Notes](#notes).
 - **SSH terminal** in a tab for any SFTP connection. Programs on the server that copy through the
   terminal (OSC 52), such as tmux, copy to this computer's clipboard.
 - **Folder sync** one way or both ways with rsync's options, set as defaults, per site and per
@@ -586,6 +591,10 @@ The Windows installers are not code-signed yet, so SmartScreen may warn about an
   folders at the top level; a key restricted to one bucket opens in it. Renaming copies and then
   deletes, and deleting on B2 hides the file, so earlier versions stay until you delete them for
   good under Versions or Show deleted files, or the bucket's lifecycle rules remove them.
+- **sudo** needs `sudo` and an `sftp-server` program on the server, which accounts limited to SFTP
+  cannot run. While sudo is in use on a server, copying, deleting and changing owners there go over
+  SFTP instead of `cp` and `rm`. rsync, folder sync, server commands, searching with `find`,
+  extracting archives and the terminal still run as the account.
 - **rsync** runs over SSH only and needs rsync 2.6.4 or newer on the server. rsync daemons
   (`rsync://`, port 873) are not supported. Servers without rsync fall back to SFTP.
 - **Data** is stored in `~/.config/io.github.khaodius.poros/` on Linux and

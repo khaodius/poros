@@ -141,6 +141,9 @@ export const pane = {
     other: "存储桶中保留的所有旧版本和已删除文件也会一并删除。",
   },
   mountAsDrive: "挂载为驱动器...",
+  sudo: "sudo",
+  sudoInUse: "此处拒绝 {username} 的操作以 root 身份进行。点击可停止使用 sudo。",
+  openWithSudo: "使用 sudo 打开...",
 
   // components/PathBar
   clickToTypeOrCopy: "单击以输入或复制路径 (Ctrl+L)",

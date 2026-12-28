@@ -48,6 +48,13 @@ interface SessionState {
     name: string,
     password: string,
   ) => Promise<SessionInfo>;
+  /**
+   * Checks the sudo password for a server's session. From then on, what the account is refused
+   * there, from browsing or transfers, is asked again as root.
+   */
+  grantSudo: (sessionId: string, password: string) => Promise<void>;
+  /** Stops asking anything as root on a server's session. */
+  revokeSudo: (sessionId: string) => Promise<void>;
   /** Closes a session. A server's unlocked vaults close with it; a vault closes alone. */
   disconnect: (sessionId: string) => Promise<void>;
   /**
@@ -76,6 +83,12 @@ type Sessions = SessionState["sessions"];
 
 function withSession(sessions: Sessions, info: SessionInfo, profile: ConnectProfile | null) {
   return { sessions: { ...sessions, [info.id]: { info, profile, status: "connected" as const } } };
+}
+
+function withSudo(sessions: Sessions, sessionId: string, sudo: boolean) {
+  const entry = sessions[sessionId] as SessionEntry | undefined;
+  if (!entry) return { sessions };
+  return { sessions: { ...sessions, [sessionId]: { ...entry, info: { ...entry.info, sudo } } } };
 }
 
 /** A session and the unlocked vaults that leave with it, as far as this window has them. */
@@ -209,6 +222,16 @@ export const useSessionStore = create<SessionState>((set, get) => {
       // The vault's folder is new in `parent`.
       forgetListing(sessionId, parent);
       return info;
+    },
+
+    grantSudo: async (sessionId, password) => {
+      await remote.sudo(sessionId, password);
+      set((state) => withSudo(state.sessions, sessionId, true));
+    },
+
+    revokeSudo: async (sessionId) => {
+      await remote.revokeSudo(sessionId);
+      set((state) => withSudo(state.sessions, sessionId, false));
     },
 
     disconnect: async (sessionId) => {

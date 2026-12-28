@@ -19,6 +19,7 @@ use super::{Login, SessionTarget, Shared};
 use crate::cloud::s3::S3Options;
 use crate::events::LogLevel;
 use crate::protocol::Protocol;
+use crate::sftp::SudoAccess;
 use crate::ssh::{AuthMethod, ConnectProfile, Route};
 use crate::storage;
 
@@ -319,6 +320,7 @@ pub(super) fn restore(shared: &Shared, file: &Path) -> usize {
             browsing_session: session_id.clone(),
             browsing_files: None,
             vault: None,
+            sudo: SudoAccess::default(),
         };
         targets.insert(
             session_id.clone(),

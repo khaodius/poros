@@ -33,7 +33,7 @@ pub enum ErrorKind {
     Keychain,
     /// Downloading, verifying or installing an update failed.
     Update,
-    /// The password does not open the vault.
+    /// The password does not open the vault, or sudo did not accept it.
     WrongPassword,
     /// Another request kept the connection for longer than what was asked would wait for it.
     /// Asking again soon will do.
@@ -67,6 +67,10 @@ pub struct AppError {
     pub host_key: Option<Box<HostKeyInfo>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// An SFTP server refused this to the account for lack of permission, which the account's
+    /// sudo password may get past.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sudo_may_help: bool,
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -75,6 +79,9 @@ pub type AppResult<T> = Result<T, AppError>;
 /// known about why.
 pub const CONNECTION_CLOSED: &str = "The connection was closed";
 
+/// Ends what an SFTP server said when it refused root too, after refusing the account.
+pub const REFUSED_EVEN_AS_ROOT: &str = " (even as root)";
+
 impl AppError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
@@ -82,6 +89,7 @@ impl AppError {
             message: message.into(),
             host_key: None,
             path: None,
+            sudo_may_help: false,
         }
     }
 
@@ -150,6 +158,7 @@ impl AppError {
             message,
             host_key: Some(Box::new(info)),
             path: None,
+            sudo_may_help: false,
         }
     }
 
@@ -249,7 +258,11 @@ impl From<russh_sftp::client::error::Error> for AppError {
                 } else {
                     status.error_message
                 };
-                Self::new(kind, message)
+                Self {
+                    sudo_may_help: kind == ErrorKind::PermissionDenied
+                        && !message.ends_with(REFUSED_EVEN_AS_ROOT),
+                    ..Self::new(kind, message)
+                }
             }
             E::Timeout => Self::new(ErrorKind::Timeout, "The server did not respond in time"),
             // The session stopped reading from its channel, which drops every request still
@@ -324,5 +337,39 @@ mod tests {
         }
         let refused = AppError::from(SftpError::UnexpectedBehavior("Duplicate version".into()));
         assert_eq!(refused.kind, ErrorKind::Sftp);
+    }
+
+    #[test]
+    fn only_an_sftp_refusal_for_permission_says_sudo_may_help() {
+        use russh_sftp::client::error::Error as SftpError;
+        use russh_sftp::protocol::{Status, StatusCode};
+        let status = |status_code| {
+            AppError::from(SftpError::Status(Status {
+                id: 1,
+                status_code,
+                error_message: "refused".into(),
+                language_tag: "en".into(),
+            }))
+        };
+        let denied = status(StatusCode::PermissionDenied);
+        assert_eq!(denied.kind, ErrorKind::PermissionDenied);
+        assert!(denied.sudo_may_help);
+        let to_root = AppError::from(SftpError::Status(Status {
+            id: 1,
+            status_code: StatusCode::PermissionDenied,
+            error_message: format!("Permission denied{REFUSED_EVEN_AS_ROOT}"),
+            language_tag: "en".into(),
+        }));
+        assert_eq!(to_root.kind, ErrorKind::PermissionDenied);
+        assert!(!to_root.sudo_may_help);
+        assert_eq!(serde_json::to_value(&denied).unwrap()["sudoMayHelp"], true);
+        assert!(!status(StatusCode::NoSuchFile).sudo_may_help);
+        let local = AppError::from(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(local.kind, ErrorKind::PermissionDenied);
+        assert!(!local.sudo_may_help);
+        assert!(serde_json::to_value(&local)
+            .unwrap()
+            .get("sudoMayHelp")
+            .is_none());
     }
 }

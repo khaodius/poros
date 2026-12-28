@@ -21,6 +21,7 @@ import {
   Pause,
   Play,
   RotateCw,
+  ShieldUser,
   Trash2,
   type LucideIcon,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import { jobProgress, jobsIn, VIEW_STATES, type TransferViewKind } from "../lib/
 import type { Direction, JobSnapshot } from "../lib/types";
 import { scheduleJobs } from "../state/scheduleActions";
 import { useSettingsStore } from "../state/settingsStore";
+import { retryWithSudo, sudoMayRetry } from "../state/sudoPrompt";
 import { useTransferStore } from "../state/transferStore";
 import { ContextMenu, type MenuItem } from "./ContextMenu";
 import { ProgressBar } from "./ProgressBar";
@@ -246,12 +248,22 @@ export function TransferView({
       },
     ];
     if (view === "failed") {
+      const refused = selectedJobs.filter(sudoMayRetry);
       return [
         {
           label: t("common.retry"),
           icon: <RotateCw size={14} />,
           onSelect: () => void transfers.resume(selectedIds),
         },
+        ...(refused.length > 0
+          ? [
+              {
+                label: t("transfers.retryWithSudo"),
+                icon: <ShieldUser size={14} />,
+                onSelect: () => void retryWithSudo(refused),
+              },
+            ]
+          : []),
         ...common,
       ];
     }

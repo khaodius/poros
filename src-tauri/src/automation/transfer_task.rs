@@ -307,6 +307,7 @@ mod tests {
             vault: None,
             coarse_times: false,
             sharing: None,
+            sudo: false,
         }
     }
 

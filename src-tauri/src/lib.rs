@@ -330,6 +330,8 @@ pub fn run() {
             commands::reconnect,
             commands::adopt_session,
             commands::disconnect,
+            commands::session_sudo,
+            commands::session_sudo_revoke,
             commands::vault_unlock,
             commands::vault_create,
             commands::remote_list,

@@ -76,6 +76,20 @@ export const dialogs = {
   },
   permissionOfClass: "{who} {permission}",
 
+  // components/SudoDialog
+  useSudoOn: "Use sudo on {label}",
+  sudoFolderRefused: "{username} may not open {path}.",
+  sudoTransfersRefused: {
+    one: "The server refused a transfer to {username}.",
+    other: "The server refused {count} transfers to {username}.",
+  },
+  sudoWhileInUse:
+    "Enter the sudo password, as in a terminal. Until you disconnect or stop using sudo, what {username} is refused on this server is tried again as root. Everything else is still done as {username}.",
+  sudoPasswordFor: "sudo password for {username}",
+  sudoWrongPassword: "sudo did not accept that password. Try again.",
+  sudoUnavailable: "sudo can't be used here: {reason}",
+  useSudo: "Use sudo",
+
   // lib/deletion
   deletedCount: { one: "{count} deleted", other: "{count} deleted" },
   countingToDelete: "Counting what to delete...",

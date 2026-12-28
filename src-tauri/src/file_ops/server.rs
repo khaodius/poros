@@ -723,7 +723,9 @@ impl<'a> Work<'a> {
     async fn runs_commands(&self) -> bool {
         *self
             .runs_commands
-            .get_or_init(|| async { self.features.commands && runs_commands(self.session).await })
+            .get_or_init(|| async {
+                self.features.commands && commands_for_files(self.session).await
+            })
             .await
     }
 
@@ -766,6 +768,12 @@ fn copy_script(source: &str, destination: &Destination) -> String {
             format!("cp -PpR -- {} {}", shell_quote(source), shell_quote(target))
         }
     }
+}
+
+/// Whether file operations may run shell commands on the server. Not while sudo is in use there:
+/// commands run as the account, and only SFTP requests are tried again as root.
+pub async fn commands_for_files(session: &Session) -> bool {
+    !session.sudo.is_granted() && runs_commands(session).await
 }
 
 /// Whether the server runs shell commands through `sh`, as every command here does. Servers

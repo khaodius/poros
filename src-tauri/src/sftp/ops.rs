@@ -166,13 +166,18 @@ impl RemoteFs {
         offset: u64,
         length: u64,
     ) -> AppResult<()> {
-        let mut request = Vec::with_capacity(32 + from_handle.len() + to_handle.len());
-        put_string(&mut request, from_handle.as_bytes());
-        request.extend_from_slice(&offset.to_be_bytes());
-        request.extend_from_slice(&length.to_be_bytes());
-        put_string(&mut request, to_handle.as_bytes());
-        request.extend_from_slice(&offset.to_be_bytes());
-        let reply = self.raw.extended(COPY_DATA, request).await;
+        let reply = self
+            .raw
+            .extended_on_handles(COPY_DATA, from_handle, to_handle, |from, to| {
+                let mut request = Vec::with_capacity(32 + from.len() + to.len());
+                put_string(&mut request, from.as_bytes());
+                request.extend_from_slice(&offset.to_be_bytes());
+                request.extend_from_slice(&length.to_be_bytes());
+                put_string(&mut request, to.as_bytes());
+                request.extend_from_slice(&offset.to_be_bytes());
+                request
+            })
+            .await;
         status_reply(reply, "")
     }
 

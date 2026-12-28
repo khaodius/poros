@@ -41,6 +41,7 @@ export const transfers = {
   failedUnknownError: "Fehlgeschlagen: unbekannter Fehler",
   rowTitle: "{source}\nnach {target}",
   rowTitleQueuedByTask: "{source}\nnach {target}\nEingereiht von der Aufgabe {task}",
+  retryWithSudo: "Mit sudo wiederholen...",
 
   // lib/progressBars
   sizeOfSize: "{transferred} von {size}",

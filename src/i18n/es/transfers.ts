@@ -42,6 +42,7 @@ export const transfers = {
   failedUnknownError: "Error: error desconocido",
   rowTitle: "{source}\na {target}",
   rowTitleQueuedByTask: "{source}\na {target}\nAgregada a la cola por la tarea {task}",
+  retryWithSudo: "Reintentar con sudo...",
 
   // lib/progressBars
   sizeOfSize: "{transferred} de {size}",

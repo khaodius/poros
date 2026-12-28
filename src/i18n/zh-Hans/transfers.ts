@@ -38,6 +38,7 @@ export const transfers = {
   failedUnknownError: "失败：未知错误",
   rowTitle: "{source}\n到 {target}",
   rowTitleQueuedByTask: "{source}\n到 {target}\n由任务 {task} 加入队列",
+  retryWithSudo: "使用 sudo 重试...",
 
   // lib/progressBars
   sizeOfSize: "{transferred} / {size}",
