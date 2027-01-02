@@ -3,6 +3,17 @@
 Installers for every version are attached to its
 [release](https://github.com/khaodius/poros/releases), with SHA-256 checksums.
 
+## 0.8.4 - 2027-01-02
+
+- **Scroll the path bar with the mouse wheel.** A path too long to show whole still opens at its
+  end, the folder on show, and the wheel now scrolls it sideways, up toward its start and down
+  toward its end, so any folder in it is one click away instead of going up one level at a time.
+  Each end it cuts off fades out, and it glides when smooth scrolling is on.
+- **Right-click menus stay on screen.** A window reaching under the taskbar or past the screen's
+  edge no longer cuts off its menus there: they keep to the part of the window the screen shows.
+  Like system menus, they open above or left of the pointer when there is no room below or right,
+  a menu taller than the room it has scrolls, and submenus still open beside it.
+
 ## 0.8.3 - 2026-12-28
 
 - **Open protected folders and transfer protected files with sudo.** When an SFTP server refuses
