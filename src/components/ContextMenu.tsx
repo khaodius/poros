@@ -10,6 +10,8 @@ import {
 } from "react";
 import { Check, ChevronRight } from "lucide-react";
 import { rememberFocus } from "../lib/focus";
+import { insetBounds, placeMenuAt, placeSubmenu, type MenuPlacement } from "../lib/menuPlacement";
+import { visibleBounds } from "../lib/visibleArea";
 
 interface MenuAction {
   label: string;
@@ -46,9 +48,14 @@ function levelButtons(panel: HTMLElement | null): HTMLButtonElement[] {
   return Array.from(panel?.querySelectorAll<HTMLButtonElement>(LEVEL_ITEMS) ?? []);
 }
 
+/** Where a menu is measured before it is placed: at the window's corner, where nothing squeezes it. */
+const UNPLACED: MenuPlacement = { left: 0, top: 0 };
+
 export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState({ left: x, top: y });
+  const anchor = `${x},${y}`;
+  const [placed, setPlaced] = useState<{ anchor: string; placement: MenuPlacement } | null>(null);
+  const placement = placed?.anchor === anchor ? placed.placement : UNPLACED;
 
   // Noted as the menu first renders, before it focuses its first item.
   const [returnFocus] = useState(rememberFocus);
@@ -58,14 +65,13 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     return () => returnFocus(menu);
   }, [returnFocus]);
 
+  // Kept to the part of the window the screen shows, which can end before the window does.
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
     const { width, height } = menu.getBoundingClientRect();
-    setPosition({
-      left: Math.max(EDGE_MARGIN, Math.min(x, window.innerWidth - width - EDGE_MARGIN)),
-      top: Math.max(EDGE_MARGIN, Math.min(y, window.innerHeight - height - EDGE_MARGIN)),
-    });
+    const bounds = insetBounds(visibleBounds({ x, y }), EDGE_MARGIN);
+    setPlaced({ anchor: `${x},${y}`, placement: placeMenuAt({ x, y }, { width, height }, bounds) });
     levelButtons(menu)[0]?.focus();
   }, [x, y]);
 
@@ -92,7 +98,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps) {
     <MenuPanel
       panelRef={menuRef}
       className="context-menu"
-      style={position}
+      style={placement}
       items={items}
       onClose={onClose}
     />
@@ -216,23 +222,28 @@ interface SubmenuProps {
   onLeave: () => void;
 }
 
-/** Opens beside its item, on the left when there is no room on the right. */
+/**
+ * Opens beside its item, on the left when there is no room on the right. It is placed on the
+ * window rather than in its menu, which would cut it off when the menu scrolls.
+ */
 function Submenu({ items, focusFirst, onClose, onLeave }: SubmenuProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  const [style, setStyle] = useState<CSSProperties>({});
+  const [placement, setPlacement] = useState<MenuPlacement>(UNPLACED);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (!panel) return;
-    const bounds = panel.getBoundingClientRect();
-    const overflowBottom = bounds.bottom - (window.innerHeight - EDGE_MARGIN);
-    setStyle({
-      ...(bounds.right > window.innerWidth - EDGE_MARGIN && {
-        left: "auto",
-        right: "calc(100% + 4px)",
-      }),
-      ...(overflowBottom > 0 && { top: `calc(-4px - ${overflowBottom}px)` }),
-    });
+    const entry = panel?.parentElement;
+    if (!panel || !entry) return;
+    const size = panel.getBoundingClientRect();
+    const place = () => {
+      const item = entry.getBoundingClientRect();
+      const middle = { x: (item.left + item.right) / 2, y: (item.top + item.bottom) / 2 };
+      setPlacement(placeSubmenu(item, size, insetBounds(visibleBounds(middle), EDGE_MARGIN)));
+    };
+    place();
+    const menu = entry.parentElement;
+    menu?.addEventListener("scroll", place);
+    return () => menu?.removeEventListener("scroll", place);
   }, []);
 
   useLayoutEffect(() => {
@@ -243,7 +254,7 @@ function Submenu({ items, focusFirst, onClose, onLeave }: SubmenuProps) {
     <MenuPanel
       panelRef={panelRef}
       className="context-menu is-submenu"
-      style={style}
+      style={placement}
       items={items}
       onClose={onClose}
       onLeave={onLeave}

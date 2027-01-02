@@ -74,6 +74,18 @@ async function areaOf(entry: Window): Promise<WindowArea | null> {
   return { label: entry.label, left, top, width: size.width, height: size.height, scale };
 }
 
+/** Every screen less its taskbars and docks. */
+export async function measureWorkAreas(): Promise<WorkArea[]> {
+  const monitors = await availableMonitors();
+  return monitors.map(({ workArea: { position, size }, scaleFactor }) => ({
+    left: position.x,
+    top: position.y,
+    width: size.width,
+    height: size.height,
+    scale: scaleFactor,
+  }));
+}
+
 /** Finds the open windows and screens when a drag starts; they stay put while it lasts. */
 export async function measureWindows(): Promise<void> {
   thisWindow = null;
@@ -81,7 +93,7 @@ export async function measureWindows(): Promise<void> {
   workAreas = [];
   try {
     const current = getCurrentWindow().label;
-    const [all, monitors] = await Promise.all([getAllWindows(), availableMonitors()]);
+    const [all, screens] = await Promise.all([getAllWindows(), measureWorkAreas()]);
     const workspaces = all.filter(
       (entry) => entry.label !== DRAG_PREVIEW_WINDOW && entry.label !== FLIGHT_OVERLAY_WINDOW,
     );
@@ -90,13 +102,7 @@ export async function measureWindows(): Promise<void> {
     otherWindows = areas.filter(
       (area): area is WindowArea => area !== null && area.label !== current,
     );
-    workAreas = monitors.map(({ workArea: { position, size }, scaleFactor }) => ({
-      left: position.x,
-      top: position.y,
-      width: size.width,
-      height: size.height,
-      scale: scaleFactor,
-    }));
+    workAreas = screens;
   } catch {
     thisWindow = null;
     otherWindows = [];

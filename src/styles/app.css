@@ -1531,19 +1531,47 @@ form.path-bar {
   font-size: var(--font-size-small);
 }
 
-/* A path too long to show whole keeps its end, the folder on show, and is cut off at its start. */
+/* A path too long to show whole starts scrolled to its end, the folder on show, and the mouse
+   wheel scrolls it sideways. Each end it cuts off fades out. */
 .crumbs {
   display: flex;
   flex: 0 1 auto;
   align-items: center;
-  justify-content: flex-end;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
 
-.crumbs.is-clipped {
+.crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.crumbs.is-clipped-start {
   -webkit-mask-image: linear-gradient(to right, transparent, #000 32px);
   mask-image: linear-gradient(to right, transparent, #000 32px);
+}
+
+.crumbs.is-clipped-end {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 32px);
+  mask-image: linear-gradient(to left, transparent, #000 32px);
+}
+
+.crumbs.is-clipped-start.is-clipped-end {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 32px,
+    #000 calc(100% - 32px),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 32px,
+    #000 calc(100% - 32px),
+    transparent
+  );
 }
 
 .crumb-group {
@@ -2192,7 +2220,7 @@ form.path-bar {
   color: var(--text-faint);
 }
 
-/* Context menu */
+/* Context menu. A menu taller than the room it has scrolls. */
 
 .context-menu {
   position: fixed;
@@ -2201,9 +2229,15 @@ form.path-bar {
   flex-direction: column;
   min-width: 200px;
   padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--surface-overlay);
   border-radius: var(--radius);
   box-shadow: var(--shadow-popover);
+}
+
+.context-menu > * {
+  flex: none;
 }
 
 .context-menu-item {
@@ -2259,15 +2293,8 @@ form.path-bar {
 }
 
 .context-menu-entry {
-  position: relative;
   display: flex;
   flex-direction: column;
-}
-
-.context-menu.is-submenu {
-  position: absolute;
-  top: -4px;
-  left: calc(100% + 4px);
 }
 
 .context-menu-item.is-open {
