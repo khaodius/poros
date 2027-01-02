@@ -53,6 +53,7 @@ import {
 } from "./lib/ipc";
 import { findGroup, group, welcomeTab } from "./lib/layout";
 import { DEFAULT_SETTINGS, FONT_SIZE_LIMITS } from "./lib/settings";
+import { trackVisibleArea } from "./lib/visibleArea";
 import { dragWindowFrom } from "./lib/windowDrag";
 import { matchWindowCorners } from "./lib/windowCorners";
 import { matchWindowBackground, revealWindow } from "./lib/windowReveal";
@@ -480,6 +481,7 @@ export function App() {
   useTabDragsBetweenWindows();
   useDragPreviewOnDesktop();
   useEffect(() => startFlightOverlay(), []);
+  useEffect(() => trackVisibleArea(), []);
   useSystemFileDrops();
   useShortcuts();
   useSideButtonsInPanes();

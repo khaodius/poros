@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight, LockKeyhole } from "lucide-react";
+import { useSidewaysWheel } from "../hooks/useSidewaysWheel";
 import type { PathStyle } from "../lib/fileSource";
 import { breadcrumbs, samePath } from "../lib/path";
+import { useSettingsStore } from "../state/settingsStore";
 import { useT } from "../i18n";
 
 interface PathBarProps {
@@ -13,6 +15,17 @@ interface PathBarProps {
   onNavigate: (path: string) => Promise<boolean>;
   /** After Enter or Escape ends an edit. */
   onDone: () => void;
+}
+
+/** Marks each end of a path too long to show whole that is scrolled out of sight. */
+function clippingClasses(crumbs: HTMLElement): string {
+  const limit = crumbs.scrollWidth - crumbs.clientWidth;
+  return [
+    crumbs.scrollLeft > 0.5 ? "is-clipped-start" : "",
+    crumbs.scrollLeft < limit - 0.5 ? "is-clipped-end" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function PathBar({
@@ -28,8 +41,13 @@ export function PathBar({
   const [draft, setDraft] = useState("");
   const [handledEditRequest, setHandledEditRequest] = useState(editRequest);
   const inputRef = useRef<HTMLInputElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const crumbsRef = useRef<HTMLDivElement>(null);
-  const [clipped, setClipped] = useState(false);
+  const [clipping, setClipping] = useState("");
+  // The crumbs keep to their end, the folder on show, until the wheel moves them off it.
+  const keepsEnd = useRef(true);
+  const smoothScrolling = useSettingsStore((state) => state.settings.appearance.smoothScrolling);
+  useSidewaysWheel(barRef, crumbsRef, { enabled: !editing, smooth: smoothScrolling });
 
   const startEditing = () => {
     setDraft(path ?? "");
@@ -45,18 +63,18 @@ export function PathBar({
     if (editing) inputRef.current?.select();
   }, [editing]);
 
-  // A long path shows its end, the folder on show, and fades out where its start is cut off.
+  // A long path shows its end, the folder on show, and fades out on each side where it is cut
+  // off. The wheel scrolls it to bring back the folders it starts with.
   useLayoutEffect(() => {
     const crumbs = crumbsRef.current;
     if (!crumbs) return;
-    const measure = () => {
-      const first = crumbs.firstElementChild;
-      setClipped(
-        !!first && first.getBoundingClientRect().left < crumbs.getBoundingClientRect().left - 0.5,
-      );
+    keepsEnd.current = true;
+    const fit = () => {
+      if (keepsEnd.current) crumbs.scrollLeft = crumbs.scrollWidth;
+      setClipping(clippingClasses(crumbs));
     };
-    measure();
-    const observer = new ResizeObserver(measure);
+    fit();
+    const observer = new ResizeObserver(fit);
     observer.observe(crumbs);
     return () => observer.disconnect();
   }, [editing, path]);
@@ -92,8 +110,21 @@ export function PathBar({
   const crumbs = path ? breadcrumbs(path, pathStyle) : [];
   // The space after the crumbs is always there, so the whole path can be picked up to copy.
   return (
-    <div className="path-bar" onClick={startEditing} title={t("pane.clickToTypeOrCopy")}>
-      <div ref={crumbsRef} className={`crumbs ${clipped ? "is-clipped" : ""}`}>
+    <div
+      ref={barRef}
+      className="path-bar"
+      onClick={startEditing}
+      title={t("pane.clickToTypeOrCopy")}
+    >
+      <div
+        ref={crumbsRef}
+        className={`crumbs ${clipping}`}
+        onScroll={(event) => {
+          const crumbs = event.currentTarget;
+          keepsEnd.current = crumbs.scrollLeft >= crumbs.scrollWidth - crumbs.clientWidth - 1;
+          setClipping(clippingClasses(crumbs));
+        }}
+      >
         {crumbs.map((crumb, index) => {
           const opensVault = vaultRoot !== undefined && samePath(crumb.path, vaultRoot, pathStyle);
           return (
